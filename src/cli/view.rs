@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use crate::model::{Event, EventKind, Id, LinkKind, TestResult};
 use crate::output::Output;
 use crate::projection::{Projection, TaskProjection};
+use crate::runner::Run;
 use crate::store::{Snapshot, TaskRecord};
 
 /// The stored fields of a task, story or milestone, plus the derived ones.
@@ -211,16 +212,54 @@ fn event_line(event: &Event) -> String {
             format!("linked {kind} {} at {}", link.value, link.commit)
         }
         EventKind::TestRun(run) => {
-            let result = match run.result {
-                TestResult::Pass => "pass",
-                TestResult::Fail => "fail",
-                TestResult::Timeout => "timeout",
-                TestResult::Error => "error",
-            };
+            let result = result_name(run.result);
             format!("test {}: {result} at {}", run.test, run.commit)
         }
     };
     format!("{}  {}  {}\n", event.at, line(&event.by), line(&what))
+}
+
+fn result_name(result: TestResult) -> &'static str {
+    match result {
+        TestResult::Pass => "pass",
+        TestResult::Fail => "fail",
+        TestResult::Timeout => "timeout",
+        TestResult::Error => "error",
+    }
+}
+
+pub(super) fn runs(runs: &[Run]) -> Value {
+    runs.iter()
+        .map(|run| {
+            let log = run.log.as_ref().map(|path| path.to_string_lossy());
+            json!({ "event": run.event, "log": log })
+        })
+        .collect()
+}
+
+/// One line per run, with the place to look at if it has not passed.
+pub(super) fn run_lines(runs: &[Run]) -> String {
+    let mut text = String::new();
+    for run in runs {
+        let EventKind::TestRun(result) = &run.event.kind else {
+            continue;
+        };
+        let name = result_name(result.result);
+        let _ = write!(
+            text,
+            "{name:7}  {}  ({} s)",
+            line(&result.test),
+            result.duration
+        );
+        if let Some(message) = &result.message {
+            let _ = write!(text, "  {}", line(message));
+        }
+        if let (true, Some(log)) = (result.result != TestResult::Pass, &run.log) {
+            let _ = write!(text, "  {}", log.display());
+        }
+        text.push('\n');
+    }
+    text
 }
 
 /// Keeps text from other people on one line and free of terminal sequences.

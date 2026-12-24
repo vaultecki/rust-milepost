@@ -8,5 +8,6 @@ pub mod git;
 pub mod model;
 mod output;
 pub mod projection;
+pub mod runner;
 pub mod store;
 pub mod workflow;

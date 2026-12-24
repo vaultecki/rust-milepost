@@ -12,13 +12,15 @@ use crate::code_repos::{CodeRepos, git_error};
 use crate::git::{self, CodeRepo};
 use crate::model::{
     Comment, Event, EventKind, Id, Link, LinkKind, Milestone, SCHEMA_VERSION, Story, Task, TestDef,
+    TestResult,
 };
 use crate::output::{CliError, ErrorCode, Output, warn};
 use crate::projection::Projection;
+use crate::runner::{Interrupt, Job, Run, run_tests};
 use crate::store::{
     ContractError, PM_ENV_VAR, PmRepo, Snapshot, find_pm_root, resolve_contract, resolve_prefix,
 };
-use crate::workflow::{Force, MoveError, MoveRequest, plan_move};
+use crate::workflow::{Force, GuardFailureReason, MoveError, MoveRequest, plan_move};
 
 pub(super) fn run(cli: Cli) -> Result<Output, CliError> {
     let Cli {
@@ -39,6 +41,7 @@ pub(super) fn run(cli: Cli) -> Result<Output, CliError> {
             id, state, reason, ..
         }) => open()?.task_move(&id, &state, reason.as_deref()),
         Command::Task(TaskCommand::Link { id, target }) => open()?.task_link(&id, target),
+        Command::Task(TaskCommand::Test { id, test }) => open()?.task_test(&id, test.as_deref()),
         Command::Task(TaskCommand::Comment { id, text }) => open()?.task_comment(&id, text),
         Command::List { what } => Ok(open()?.list(what)),
         Command::Show { id } => open()?.show(&id),
@@ -236,15 +239,7 @@ impl Context {
             repo: args.repo,
             depends_on,
             contracts: args.contracts,
-            tests: args
-                .tests
-                .into_iter()
-                .map(|(id, cmd)| TestDef {
-                    id,
-                    cmd,
-                    timeout: None,
-                })
-                .collect(),
+            tests: args.tests,
         };
         self.repo.write_task(&task)?;
         self.created("task", task.id, &self.repo.load())
@@ -267,17 +262,101 @@ impl Context {
             to,
             force: reason.map(|reason| Force { reason }),
         };
-        let projection = Projection::new(&snapshot);
-        let transition = plan_move(&snapshot, &projection, &CodeRepos::new(&self.repo), request)?;
-        let text = format!(
-            "Moved task {task} from {} to {}\n",
-            line(&transition.from),
-            line(&transition.to)
-        );
+        let plan = |snapshot: &Snapshot| {
+            let projection = Projection::new(snapshot);
+            plan_move(snapshot, &projection, &CodeRepos::new(&self.repo), request)
+        };
+        let mut planned = plan(&snapshot);
+        let mut runs = Vec::new();
+        let tests = planned.as_ref().err().map(tests_to_run);
+        if let Some(tests) = tests.filter(|tests| !tests.is_empty()) {
+            runs = self.run_tests(&snapshot, task, |test| tests.contains(&test.id))?;
+            // Judged by the files as they are now. If somebody has changed the
+            // tests in the meantime, the new results are outdated already.
+            planned = plan(&self.repo.load());
+        }
+        let transition = planned.map_err(|error| {
+            let mut error = CliError::from(error);
+            if !runs.is_empty() {
+                error.details["runs"] = view::runs(&runs);
+            }
+            error
+        })?;
+        let text = view::run_lines(&runs)
+            + &format!(
+                "Moved task {task} from {} to {}\n",
+                line(&transition.from),
+                line(&transition.to)
+            );
         let event = Event::new(self.actor()?, EventKind::Transition(transition));
         self.repo.append_event(task, &event)?;
+        let mut output = self.changed(task, &event, text);
+        output.data["runs"] = view::runs(&runs);
+        Ok(output)
+    }
 
-        Ok(self.changed(task, &event, text))
+    fn task_test(&self, id: &str, test: Option<&str>) -> Result<Output, CliError> {
+        let snapshot = self.load();
+        let task = resolve(id, "task", snapshot.tasks.keys())?;
+        let runs = self.run_tests(&snapshot, task, |candidate| {
+            test.is_none_or(|test| candidate.id == test)
+        })?;
+        if let (true, Some(test)) = (runs.is_empty(), test) {
+            let message = format!("task {task} has no test '{test}'");
+            let details = json!({ "id": task, "test": test });
+            return Err(CliError::new(ErrorCode::NotFound, message, details));
+        }
+        let lines = view::run_lines(&runs);
+        if runs.iter().any(|run| run.result != TestResult::Pass) {
+            let details = json!({ "id": task, "runs": view::runs(&runs) });
+            let message = format!("not all tests have passed\n{}", lines.trim_end());
+            return Err(CliError::new(ErrorCode::TestFailed, message, details));
+        }
+        let snapshot = self.repo.load();
+        let entity = view::entity(&snapshot, &Projection::new(&snapshot), task);
+        Ok(Output {
+            data: json!({ "task": entity, "runs": view::runs(&runs) }),
+            text: if runs.is_empty() {
+                format!("Task {task} has no tests\n")
+            } else {
+                lines
+            },
+        })
+    }
+
+    /// Runs the selected tests of a task on its current commit.
+    fn run_tests(
+        &self,
+        snapshot: &Snapshot,
+        task: Id,
+        selected: impl Fn(&TestDef) -> bool,
+    ) -> Result<Vec<Run>, CliError> {
+        let projection = Projection::new(snapshot);
+        let (Some(record), Some(derived)) =
+            (snapshot.tasks.get(&task), projection.tasks.get(&task))
+        else {
+            return Err(not_found("task", &task.to_string()));
+        };
+        let tests = record.task.tests.iter();
+        let tests: Vec<TestDef> = tests.filter(|test| selected(test)).cloned().collect();
+        if tests.is_empty() {
+            return Ok(Vec::new());
+        }
+        if !record.events_complete() {
+            let paths = record.unreadable_events.clone();
+            return Err(MoveError::EventsUnreadable { task, paths }.into());
+        }
+        let commit = derived.current_commit.as_deref().ok_or_else(|| {
+            let message = "no commit or branch is linked; use: milepost task link";
+            CliError::new(ErrorCode::CommitNotFound, message, json!({ "id": task }))
+        })?;
+        let job = Job {
+            pm: &self.repo,
+            task: &record.task,
+            commit,
+            by: &self.actor()?,
+        };
+        Ok(run_tests(job, &tests, &Interrupt::on_signals()?)?)
     }
 
     /// Stores the commit that the reference points to now, because branches and
@@ -360,6 +439,25 @@ impl Context {
         view::show(&snapshot, &Projection::new(&snapshot), id)
             .ok_or_else(|| not_found("entry", &id.to_string()))
     }
+}
+
+/// If only missing or outdated test results are in the way, running those tests
+/// may allow the move (section 10.2).
+fn tests_to_run(error: &MoveError) -> Vec<String> {
+    let MoveError::GuardsFailed { failures, .. } = error else {
+        return Vec::new();
+    };
+    let [failure] = failures.as_slice() else {
+        return Vec::new();
+    };
+    let GuardFailureReason::TestsNotPassed(tests) = &failure.reason else {
+        return Vec::new();
+    };
+    tests
+        .iter()
+        .filter(|test| test.status.needs_run())
+        .map(|test| test.test.clone())
+        .collect()
 }
 
 /// `kind` tells which ids were searched.

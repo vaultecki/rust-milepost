@@ -1,6 +1,8 @@
 //! The only place that calls the git command line (section 13).
 
+use std::ffi::OsStr;
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -76,6 +78,45 @@ impl CodeRepo {
         }
     }
 
+    /// Checks out `commit` in `path`, which has to be missing or empty.
+    pub fn add_worktree(&self, path: &Path, commit: &str) -> Result<(), GitError> {
+        self.worktree(&["add", "--detach"], &[path.as_os_str(), commit.as_ref()])?;
+        Ok(())
+    }
+
+    pub fn remove_worktree(&self, path: &Path) -> Result<(), GitError> {
+        self.worktree(&["remove", "--force"], &[path.as_os_str()])?;
+        Ok(())
+    }
+
+    /// Forgets worktrees whose directory is gone.
+    pub fn prune_worktrees(&self) -> Result<(), GitError> {
+        self.worktree(&["prune"], &[])?;
+        Ok(())
+    }
+
+    /// The directories of all worktrees, including the main one.
+    pub fn worktrees(&self) -> Result<Vec<PathBuf>, GitError> {
+        let output = self.worktree(&["list", "--porcelain"], &[])?;
+        let lines = output.stdout.split(|byte| *byte == b'\n');
+        Ok(lines
+            .filter_map(|line| line.strip_prefix(b"worktree "))
+            .map(|path| PathBuf::from(OsStr::from_bytes(path)))
+            .collect())
+    }
+
+    fn worktree(&self, args: &[&str], operands: &[&OsStr]) -> Result<Output, GitError> {
+        let mut all: Vec<&OsStr> = vec!["worktree".as_ref()];
+        all.extend(args.iter().map(OsStr::new));
+        all.extend(operands);
+        let output = git(&self.path, &all)?;
+        if output.status.success() {
+            Ok(output)
+        } else {
+            Err(GitError::Failed(error_text(&output)))
+        }
+    }
+
     /// Whether there are changes that `HEAD` does not contain. False if there is
     /// no working tree.
     pub fn is_dirty(&self) -> bool {
@@ -139,7 +180,7 @@ pub(crate) fn user_name(dir: &Path) -> Option<String> {
 
 /// Variables that git sets for hooks and aliases. They take precedence over the
 /// directory and would redirect every call to another repository.
-const REPOSITORY_VARIABLES: [&str; 8] = [
+pub(crate) const REPOSITORY_VARIABLES: [&str; 8] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_COMMON_DIR",
@@ -150,7 +191,7 @@ const REPOSITORY_VARIABLES: [&str; 8] = [
     "GIT_PREFIX",
 ];
 
-fn git(dir: &Path, args: &[&str]) -> io::Result<Output> {
+fn git(dir: &Path, args: &[impl AsRef<OsStr>]) -> io::Result<Output> {
     let mut command = Command::new("git");
     command.arg("-C").arg(dir).args(args);
     for variable in REPOSITORY_VARIABLES {

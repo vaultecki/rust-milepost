@@ -12,7 +12,7 @@ use clap::error::ErrorKind;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde_json::json;
 
-use crate::model::LinkKind;
+use crate::model::{LinkKind, TestDef};
 use crate::output::{CliError, ErrorCode, Output, finish};
 
 #[derive(Debug, Parser)]
@@ -112,6 +112,13 @@ enum TaskCommand {
         #[command(flatten)]
         target: LinkTarget,
     },
+    /// Run the tests of a task on its current commit
+    Test {
+        /// Id or unique prefix
+        id: String,
+        /// Run only this test
+        test: Option<String>,
+    },
     /// Add a comment to a task
     Comment {
         /// Id or unique prefix
@@ -158,9 +165,9 @@ struct NewTask {
     /// Task that must be completed first; may be repeated
     #[arg(long, value_name = "ID")]
     depends_on: Vec<String>,
-    /// Test command; may be repeated
-    #[arg(long = "test", value_name = "ID=CMD", value_parser = parse_test)]
-    tests: Vec<(String, String)>,
+    /// Test command, optionally with a timeout in seconds; may be repeated
+    #[arg(long = "test", value_name = "ID[:SECONDS]=CMD", value_parser = parse_test)]
+    tests: Vec<TestDef>,
     /// Path below contracts/; may be repeated
     #[arg(long = "contract", value_name = "PATH")]
     contracts: Vec<String>,
@@ -173,11 +180,25 @@ enum ListKind {
     Milestones,
 }
 
-fn parse_test(text: &str) -> Result<(String, String), String> {
-    match text.split_once('=') {
-        Some((id, cmd)) if !id.is_empty() && !cmd.is_empty() => Ok((id.into(), cmd.into())),
-        _ => Err("expected <id>=<cmd>".into()),
+/// `<id>=<cmd>` or `<id>:<seconds>=<cmd>`.
+fn parse_test(text: &str) -> Result<TestDef, String> {
+    let expected = "expected <id>=<cmd> or <id>:<seconds>=<cmd>";
+    let (id, cmd) = text.split_once('=').ok_or(expected)?;
+    let (id, timeout) = match id.rsplit_once(':') {
+        Some((id, seconds)) => {
+            let seconds = seconds.parse().ok().filter(|seconds| *seconds > 0);
+            (id, Some(seconds.ok_or(expected)?))
+        }
+        None => (id, None),
+    };
+    if id.is_empty() || cmd.is_empty() {
+        return Err(expected.into());
     }
+    Ok(TestDef {
+        id: id.into(),
+        cmd: cmd.into(),
+        timeout,
+    })
 }
 
 /// Runs the command given on the command line and prints its result.
@@ -224,12 +245,19 @@ mod tests {
     }
 
     #[test]
-    fn tests_are_split_at_the_first_equals_sign() {
+    fn test_definitions() {
+        let parsed = |text: &str| parse_test(text).map(|test| (test.id, test.timeout, test.cmd));
         assert_eq!(
-            parse_test("a=X=1 make"),
-            Ok(("a".into(), "X=1 make".into()))
+            parsed("a=X=1 make"),
+            Ok(("a".into(), None, "X=1 make".into()))
         );
-        for bad in ["a", "=x", "a=", ""] {
+        assert_eq!(
+            parsed("a:90=make a:b"),
+            Ok(("a".into(), Some(90), "make a:b".into()))
+        );
+        for bad in [
+            "a", "=x", "a=", "", ":5=x", "a:0=x", "a:-1=x", "a:2m=x", "a:=x",
+        ] {
             assert!(parse_test(bad).is_err(), "{bad}");
         }
     }

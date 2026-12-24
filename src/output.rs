@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use crate::code_repos::CodeRepoError;
 use crate::git::GitError;
 use crate::model::FormatError;
+use crate::runner::RunError;
 use crate::store::{ContractError, InitError, PmNotFound, PrefixError, StoreError};
 use crate::workflow::{GuardFailure, GuardFailureReason, MoveError};
 
@@ -36,6 +37,9 @@ pub(crate) enum ErrorCode {
     GuardFailed,
     RepoUnavailable,
     CommitNotFound,
+    ContractUnavailable,
+    Interrupted,
+    TestFailed,
 }
 
 impl ErrorCode {
@@ -45,11 +49,14 @@ impl ErrorCode {
             | Self::SchemaError
             | Self::AlreadyInitialized
             | Self::AlreadyExists
-            | Self::WorkflowUnavailable => 1,
+            | Self::WorkflowUnavailable
+            | Self::ContractUnavailable
+            | Self::Interrupted => 1,
             Self::Usage | Self::InvalidArgument | Self::ActorUnknown => 2,
             Self::PmNotFound | Self::NotFound | Self::AmbiguousId => 3,
             Self::InvalidTransition | Self::GuardFailed => 4,
             Self::RepoUnavailable | Self::CommitNotFound => 6,
+            Self::TestFailed => 7,
         }
     }
 }
@@ -198,6 +205,22 @@ impl From<CodeRepoError> for CliError {
     }
 }
 
+impl From<RunError> for CliError {
+    fn from(error: RunError) -> Self {
+        let message = error.to_string();
+        match error {
+            RunError::Contract(error) => Self {
+                code: ErrorCode::ContractUnavailable,
+                ..error.into()
+            },
+            RunError::CodeRepo(error) => error.into(),
+            RunError::Store(error) => error.into(),
+            RunError::Signals(_) => Self::new(ErrorCode::IoError, message, json!({})),
+            RunError::Interrupted => Self::new(ErrorCode::Interrupted, message, json!({})),
+        }
+    }
+}
+
 impl From<MoveError> for CliError {
     fn from(error: MoveError) -> Self {
         let (code, details) = match &error {
@@ -280,4 +303,9 @@ fn print_json(value: &Value) -> io::Result<()> {
 /// Never part of the JSON output.
 pub(crate) fn warn(message: impl std::fmt::Display) {
     let _ = writeln!(io::stderr(), "warning: {message}");
+}
+
+/// Progress of commands that take a while. Never part of the JSON output.
+pub(crate) fn note(message: impl std::fmt::Display) {
+    let _ = writeln!(io::stderr(), "{message}");
 }
