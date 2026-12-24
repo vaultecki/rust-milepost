@@ -119,6 +119,18 @@ impl Projection {
     }
 }
 
+/// The task as it was right before the event with the given sort key, judged by
+/// today's definitions. Dependencies are not evaluated.
+pub fn project_before(
+    record: &TaskRecord,
+    workflow: Option<&Workflow>,
+    key: (u64, Id),
+) -> TaskProjection {
+    let mut earlier = record.clone();
+    earlier.events.retain(|event| event.sort_key() < key);
+    project_task(&earlier, workflow)
+}
+
 fn project_task(record: &TaskRecord, workflow: Option<&Workflow>) -> TaskProjection {
     let chain = Chain::new(&record.events);
     let state = if !record.events_complete() {

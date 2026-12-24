@@ -4,5 +4,6 @@
 mod engine;
 mod guards;
 
+pub(crate) use engine::rule_between;
 pub use engine::{Force, MoveError, MoveRequest, plan_move};
 pub use guards::{CommitGraph, CommitGraphError, GuardFailure, GuardFailureReason};

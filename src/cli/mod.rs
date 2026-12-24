@@ -61,6 +61,15 @@ enum Command {
         /// Id or unique prefix
         id: String,
     },
+    /// Check the whole PM repository without changing anything
+    Verify {
+        /// Also check that linked commits and tags exist in the code repositories
+        #[arg(long)]
+        repos: bool,
+        /// Also run all tests again that count as passed
+        #[arg(long)]
+        rerun: bool,
+    },
     /// Show the versions of the tool and of the file formats
     Version,
 }

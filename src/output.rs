@@ -41,6 +41,7 @@ pub(crate) enum ErrorCode {
     Interrupted,
     TestFailed,
     Unsupported,
+    VerifyFailed,
 }
 
 impl ErrorCode {
@@ -57,6 +58,7 @@ impl ErrorCode {
             Self::Usage | Self::InvalidArgument | Self::ActorUnknown => 2,
             Self::PmNotFound | Self::NotFound | Self::AmbiguousId => 3,
             Self::InvalidTransition | Self::GuardFailed => 4,
+            Self::VerifyFailed => 5,
             Self::RepoUnavailable | Self::CommitNotFound => 6,
             Self::TestFailed => 7,
         }
@@ -69,6 +71,8 @@ pub(crate) struct CliError {
     pub message: String,
     /// Always a JSON object.
     pub details: Value,
+    /// Printed on stdout for people, before the message.
+    pub report: Option<Box<str>>,
 }
 
 impl CliError {
@@ -77,6 +81,7 @@ impl CliError {
             code,
             message: message.into(),
             details,
+            report: None,
         }
     }
 }
@@ -286,7 +291,8 @@ pub(crate) fn finish(result: Result<Output, CliError>, json: bool) -> u8 {
             "ok": false,
             "error": { "code": error.code, "message": error.message, "details": error.details },
         })),
-        Err(error) => writeln!(io::stderr(), "error: {}", error.message),
+        Err(error) => write!(io::stdout(), "{}", error.report.unwrap_or_default())
+            .and_then(|()| writeln!(io::stderr(), "error: {}", error.message)),
     };
     match printed {
         Ok(()) => code,

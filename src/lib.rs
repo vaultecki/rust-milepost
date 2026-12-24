@@ -10,4 +10,5 @@ mod output;
 pub mod projection;
 pub mod runner;
 pub mod store;
+pub mod verify;
 pub mod workflow;

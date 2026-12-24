@@ -20,6 +20,7 @@ use crate::runner::{Interrupt, Job, Run, run_tests};
 use crate::store::{
     ContractError, PM_ENV_VAR, PmRepo, Snapshot, find_pm_root, resolve_contract, resolve_prefix,
 };
+use crate::verify::{Options, verify};
 use crate::workflow::{Force, GuardFailureReason, MoveError, MoveRequest, plan_move};
 
 pub(super) fn run(cli: Cli) -> Result<Output, CliError> {
@@ -45,6 +46,7 @@ pub(super) fn run(cli: Cli) -> Result<Output, CliError> {
         Command::Task(TaskCommand::Comment { id, text }) => open()?.task_comment(&id, text),
         Command::List { what } => Ok(open()?.list(what)),
         Command::Show { id } => open()?.show(&id),
+        Command::Verify { repos, rerun } => open()?.verify(Options { repos, rerun }),
     }
 }
 
@@ -354,9 +356,9 @@ impl Context {
             pm: &self.repo,
             task: &record.task,
             commit,
-            by: &self.actor()?,
         };
-        Ok(run_tests(job, &tests, &Interrupt::on_signals()?)?)
+        let interrupt = Interrupt::on_signals()?;
+        Ok(run_tests(job, &self.actor()?, &tests, &interrupt)?)
     }
 
     /// Stores the commit that the reference points to now, because branches and
@@ -426,6 +428,21 @@ impl Context {
             data: json!({ key: view::entities(&snapshot, &projection, &ids) }),
             text: view::rows(&snapshot, &projection, &ids),
         }
+    }
+
+    fn verify(&self, options: Options) -> Result<Output, CliError> {
+        let report = verify(&self.repo, options)?;
+        let text = view::report(&report);
+        if report.errors.is_empty() {
+            return Ok(Output {
+                data: json!(report),
+                text,
+            });
+        }
+        let message = format!("verify has found {} error(s)", report.errors.len());
+        let mut error = CliError::new(ErrorCode::VerifyFailed, message, json!(report));
+        error.report = Some(text.into());
+        Err(error)
     }
 
     fn show(&self, id: &str) -> Result<Output, CliError> {

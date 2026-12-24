@@ -214,6 +214,18 @@ fn find_resolving_rule<'a>(
         })
 }
 
+/// The rule for a stored transition. `resolving` tells whether it has resolved
+/// a fork, where the wildcard also covers the target itself.
+pub(crate) fn rule_between<'a>(
+    workflow: &'a Workflow,
+    from: &str,
+    to: &str,
+    resolving: bool,
+) -> Option<&'a TransitionRule> {
+    find_rule(workflow, from, to)
+        .or_else(|| resolving.then(|| wildcard_rule(workflow, to)).flatten())
+}
+
 /// A rule for the exact state takes precedence over a wildcard rule. The
 /// wildcard does not cover the target itself, since that would be no change.
 fn find_rule<'a>(workflow: &'a Workflow, from: &str, to: &str) -> Option<&'a TransitionRule> {

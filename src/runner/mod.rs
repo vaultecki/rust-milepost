@@ -15,9 +15,9 @@ use crate::model::{Event, Task, TestResult};
 use crate::store::{ContractError, PmRepo, StoreError};
 
 #[cfg(unix)]
-pub use unix::run_tests;
+pub use unix::{run_tests, try_tests};
 #[cfg(not(unix))]
-pub use unsupported::run_tests;
+pub use unsupported::{run_tests, try_tests};
 
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
@@ -54,5 +54,4 @@ pub struct Job<'a> {
     pub pm: &'a PmRepo,
     pub task: &'a Task,
     pub commit: &'a str,
-    pub by: &'a str,
 }

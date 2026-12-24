@@ -41,15 +41,65 @@ impl Interrupt {
 /// Definitions and contracts are taken as they are at the beginning.
 pub fn run_tests(
     job: Job<'_>,
+    by: &str,
     tests: &[TestDef],
     interrupt: &Interrupt,
 ) -> Result<Vec<Run>, RunError> {
+    let mut runs = Vec::new();
+    for_each_test(job, tests, interrupt, |test, contracts_hash, outcome| {
+        // Created only now: `at` is the time at which the run ended.
+        let event = Event::new(
+            by,
+            EventKind::TestRun(TestRun {
+                test: test.id.clone(),
+                commit: job.commit.to_owned(),
+                test_hash: test.hash(),
+                contracts_hash: contracts_hash.map(str::to_owned),
+                result: outcome.result,
+                exit_code: outcome.exit_code,
+                duration: outcome.duration.as_secs(),
+                message: outcome.message,
+            }),
+        );
+        let log = outcome
+            .output
+            .and_then(|output| write_log(job.pm.root(), &event, &output));
+        job.pm.append_event(job.task.id, &event)?;
+        runs.push(Run {
+            event,
+            result: outcome.result,
+            log,
+        });
+        Ok(())
+    })?;
+    Ok(runs)
+}
+
+/// Like [`run_tests`], but only returns the results and stores nothing.
+pub fn try_tests(
+    job: Job<'_>,
+    tests: &[TestDef],
+    interrupt: &Interrupt,
+) -> Result<Vec<(String, TestResult)>, RunError> {
+    let mut results = Vec::new();
+    for_each_test(job, tests, interrupt, |test, _, outcome| {
+        results.push((test.id.clone(), outcome.result));
+        Ok(())
+    })?;
+    Ok(results)
+}
+
+fn for_each_test(
+    job: Job<'_>,
+    tests: &[TestDef],
+    interrupt: &Interrupt,
+    mut finished: impl FnMut(&TestDef, Option<&str>, Outcome) -> Result<(), RunError>,
+) -> Result<(), RunError> {
     let contracts = read_contracts(job.pm.root(), &job.task.contracts)?;
     let contracts_hash = contracts_hash(&contracts);
     let default_timeout = job.pm.local_config()?.default_timeout;
     let code = CodeRepos::new(job.pm).open(&job.task.repo)?;
 
-    let mut runs = Vec::new();
     for test in tests {
         let timeout = test.timeout.unwrap_or(default_timeout);
         note(format_args!(
@@ -68,32 +118,9 @@ pub fn run_tests(
         if interrupt.is_set() {
             return Err(RunError::Interrupted);
         }
-
-        // Created only now: `at` is the time at which the run ended.
-        let event = Event::new(
-            job.by,
-            EventKind::TestRun(TestRun {
-                test: test.id.clone(),
-                commit: job.commit.to_owned(),
-                test_hash: test.hash(),
-                contracts_hash: contracts_hash.clone(),
-                result: outcome.result,
-                exit_code: outcome.exit_code,
-                duration: outcome.duration.as_secs(),
-                message: outcome.message,
-            }),
-        );
-        let log = outcome
-            .output
-            .and_then(|output| write_log(job.pm.root(), &event, &output));
-        job.pm.append_event(job.task.id, &event)?;
-        runs.push(Run {
-            event,
-            result: outcome.result,
-            log,
-        });
+        finished(test, contracts_hash.as_deref(), outcome)?;
     }
-    Ok(runs)
+    Ok(())
 }
 
 struct Outcome {

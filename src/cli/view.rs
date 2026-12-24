@@ -10,6 +10,7 @@ use crate::output::Output;
 use crate::projection::{Projection, TaskProjection};
 use crate::runner::Run;
 use crate::store::{Snapshot, TaskRecord};
+use crate::verify::Report;
 
 /// The stored fields of a task, story or milestone, plus the derived ones.
 pub(super) fn entity(snapshot: &Snapshot, projection: &Projection, id: Id) -> Option<Value> {
@@ -259,6 +260,38 @@ pub(super) fn run_lines(runs: &[Run]) -> String {
         }
         text.push('\n');
     }
+    text
+}
+
+pub(super) fn report(report: &Report) -> String {
+    let mut text = String::new();
+    for (severity, findings) in [("error", &report.errors), ("warning", &report.warnings)] {
+        for finding in findings {
+            let _ = write!(text, "{severity}: ");
+            if let Some(task) = finding.task {
+                let _ = write!(text, "task {task}: ");
+            }
+            let _ = writeln!(text, "{}", line(&finding.message));
+        }
+    }
+    for forced in &report.forced {
+        let _ = writeln!(
+            text,
+            "forced: task {}: {} -> {} by {}: {}",
+            forced.task,
+            line(&forced.from),
+            line(&forced.to),
+            line(&forced.by),
+            line(&forced.reason)
+        );
+    }
+    let _ = writeln!(
+        text,
+        "{} error(s), {} warning(s), {} forced transition(s)",
+        report.errors.len(),
+        report.warnings.len(),
+        report.forced.len()
+    );
     text
 }
 

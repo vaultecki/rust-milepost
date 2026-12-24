@@ -126,6 +126,17 @@ impl CodeRepo {
             .is_ok_and(|output| output.status.success() && !output.stdout.is_empty())
     }
 
+    /// The URLs of all remotes as configured.
+    pub fn remote_urls(&self) -> Result<Vec<String>, GitError> {
+        let output = self.git(&["config", "-z", "--get-regexp", r"^remote\..*\.url$"])?;
+        // git fails if there is no match.
+        Ok(String::from_utf8_lossy(&output.stdout)
+            .split('\0')
+            .filter_map(|entry| entry.split_once('\n'))
+            .map(|(_, url)| url.to_owned())
+            .collect())
+    }
+
     /// Whether older commits are missing.
     pub fn is_shallow(&self) -> bool {
         self.git(&["rev-parse", "--is-shallow-repository"])
@@ -170,6 +181,20 @@ impl CodeRepo {
 pub(crate) fn is_work_tree(dir: &Path) -> bool {
     git(dir, &["rev-parse", "--is-inside-work-tree"])
         .is_ok_and(|output| output.status.success() && stdout_text(&output) == "true")
+}
+
+/// Whether something in `dir` or below differs from the last commit. `None` if
+/// it is not in a git repository.
+pub(crate) fn has_changes(dir: &Path) -> Option<bool> {
+    let args = [
+        "status",
+        "--porcelain",
+        "--untracked-files=normal",
+        "--",
+        ".",
+    ];
+    let output = git(dir, &args).ok()?;
+    output.status.success().then_some(!output.stdout.is_empty())
 }
 
 /// `git config user.name` as seen from `dir`. `None` if it is not set or git is

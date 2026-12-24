@@ -34,6 +34,17 @@ impl TestStatus {
     }
 }
 
+impl From<TestResult> for TestStatus {
+    fn from(result: TestResult) -> Self {
+        match result {
+            TestResult::Pass => Self::Pass,
+            TestResult::Fail => Self::Fail,
+            TestResult::Timeout => Self::Timeout,
+            TestResult::Error => Self::Error,
+        }
+    }
+}
+
 impl fmt::Display for TestStatus {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -76,12 +87,7 @@ fn project_test(record: &TaskRecord, test: &TestDef, commit: Option<&str>) -> Te
         {
             TestStatus::Outdated
         }
-        Some((_, run)) => match run.result {
-            TestResult::Pass => TestStatus::Pass,
-            TestResult::Fail => TestStatus::Fail,
-            TestResult::Timeout => TestStatus::Timeout,
-            TestResult::Error => TestStatus::Error,
-        },
+        Some((_, run)) => run.result.into(),
     };
     TestProjection {
         test: test.id.clone(),
