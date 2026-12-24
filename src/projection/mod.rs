@@ -1,0 +1,209 @@
+//! The only place that computes derived state (section 13). Nothing in here is
+//! ever stored, and no other module computes these values itself.
+
+mod chain;
+mod cycles;
+
+use std::collections::BTreeMap;
+
+use crate::model::{Event, EventKind, Final, Id, LinkKind, Workflow};
+use crate::store::{Snapshot, TaskRecord};
+
+pub use chain::{Chain, MissingPrev};
+
+/// Derived category of a state (section 9.1), and with the same meaning the
+/// status of stories and milestones (section 9.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Category {
+    Todo,
+    Active,
+    Success,
+    Cancelled,
+}
+
+#[derive(Debug, Clone)]
+pub struct TaskProjection {
+    /// `None` if it cannot be determined: an event is unreadable, or there are
+    /// no transitions yet and the workflow is missing. With several heads it is
+    /// the provisional state of the newest one.
+    pub state: Option<String>,
+    /// `None` if the workflow is missing or does not define the state.
+    pub category: Option<Category>,
+    /// Whether the state has `final: "success"`, as `deps_done` requires.
+    pub succeeded: bool,
+    pub chain: Chain,
+    /// The commit of the newest commit or branch link.
+    pub current_commit: Option<String>,
+    /// Entries of `depends_on` that are missing or not `succeeded`.
+    pub unmet_dependencies: Vec<Id>,
+}
+
+/// The derived state of a whole [`Snapshot`].
+#[derive(Debug, Clone)]
+pub struct Projection {
+    pub tasks: BTreeMap<Id, TaskProjection>,
+    pub stories: BTreeMap<Id, Category>,
+    pub milestones: BTreeMap<Id, Category>,
+    /// Groups of tasks that depend on each other.
+    pub dependency_cycles: Vec<Vec<Id>>,
+}
+
+impl Projection {
+    pub fn new(snapshot: &Snapshot) -> Self {
+        let mut tasks: BTreeMap<Id, TaskProjection> = snapshot
+            .tasks
+            .iter()
+            .map(|(id, record)| {
+                let workflow = snapshot.workflows.get(&record.task.kind);
+                (*id, project_task(record, workflow))
+            })
+            .collect();
+
+        let succeeded: BTreeMap<Id, bool> = tasks
+            .iter()
+            .map(|(id, task)| (*id, task.succeeded))
+            .collect();
+        for (id, projection) in &mut tasks {
+            projection.unmet_dependencies = snapshot.tasks[id]
+                .task
+                .depends_on
+                .iter()
+                .filter(|dependency| succeeded.get(dependency) != Some(&true))
+                .copied()
+                .collect();
+        }
+
+        let stories = aggregate_by_parent(
+            snapshot.stories.keys(),
+            tasks
+                .iter()
+                .map(|(id, task)| (Some(snapshot.tasks[id].task.story), task.category)),
+        );
+        let milestones = aggregate_by_parent(
+            snapshot.milestones.keys(),
+            stories
+                .iter()
+                .map(|(id, status)| (snapshot.stories[id].milestone, Some(*status))),
+        );
+        let dependencies = snapshot
+            .tasks
+            .iter()
+            .map(|(id, record)| (*id, record.task.depends_on.as_slice()))
+            .collect();
+
+        Self {
+            tasks,
+            stories,
+            milestones,
+            dependency_cycles: cycles::find(&dependencies),
+        }
+    }
+}
+
+fn project_task(record: &TaskRecord, workflow: Option<&Workflow>) -> TaskProjection {
+    let chain = Chain::new(&record.events);
+    let state = if !record.events_complete {
+        None
+    } else if let Some(state) = &chain.state {
+        Some(state.clone())
+    } else {
+        workflow.map(|workflow| workflow.initial.clone())
+    };
+    let definition = workflow
+        .zip(state.as_deref())
+        .and_then(|(workflow, state)| {
+            let definition = workflow.states.get(state)?;
+            Some((state == workflow.initial, definition.final_))
+        });
+    let current_commit = record
+        .events_complete
+        .then(|| current_commit(&record.events))
+        .flatten();
+
+    TaskProjection {
+        category: definition.map(|(initial, final_)| match final_ {
+            _ if initial => Category::Todo,
+            Some(Final::Success) => Category::Success,
+            Some(Final::Cancelled) => Category::Cancelled,
+            None => Category::Active,
+        }),
+        succeeded: definition.is_some_and(|(_, final_)| final_ == Some(Final::Success)),
+        state,
+        chain,
+        current_commit,
+        unmet_dependencies: Vec::new(),
+    }
+}
+
+/// Release links do not change the current commit (section 9.3).
+fn current_commit(events: &[Event]) -> Option<String> {
+    events
+        .iter()
+        .filter_map(|event| match &event.kind {
+            EventKind::Link(link) if link.kind != LinkKind::Release => {
+                Some((event.sort_key(), &link.commit))
+            }
+            _ => None,
+        })
+        .max()
+        .map(|(_, commit)| commit.clone())
+}
+
+fn aggregate_by_parent<'a>(
+    parents: impl Iterator<Item = &'a Id>,
+    children: impl Iterator<Item = (Option<Id>, Option<Category>)>,
+) -> BTreeMap<Id, Category> {
+    let mut groups: BTreeMap<Id, Vec<Option<Category>>> =
+        parents.map(|id| (*id, Vec::new())).collect();
+    for (parent, category) in children {
+        if let Some(group) = parent.and_then(|parent| groups.get_mut(&parent)) {
+            group.push(category);
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(id, group)| (id, aggregate(&group)))
+        .collect()
+}
+
+/// The rules of section 9.5. Unknown children fall under "otherwise".
+fn aggregate(children: &[Option<Category>]) -> Category {
+    let all = |wanted: &[Category]| {
+        children
+            .iter()
+            .all(|child| child.is_some_and(|child| wanted.contains(&child)))
+    };
+    // Also covers "no children", for which `all` is true.
+    if all(&[Category::Todo]) {
+        Category::Todo
+    } else if all(&[Category::Cancelled]) {
+        Category::Cancelled
+    } else if all(&[Category::Success, Category::Cancelled]) {
+        Category::Success
+    } else {
+        Category::Active
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aggregation_rules() {
+        use Category::*;
+        for (children, expected) in [
+            (vec![], Todo),
+            (vec![Some(Todo), Some(Todo)], Todo),
+            (vec![Some(Cancelled), Some(Cancelled)], Cancelled),
+            (vec![Some(Success), Some(Success)], Success),
+            (vec![Some(Success), Some(Cancelled)], Success),
+            (vec![Some(Active)], Active),
+            (vec![Some(Todo), Some(Success)], Active),
+            (vec![Some(Todo), Some(Cancelled)], Active),
+            (vec![Some(Success), None], Active),
+        ] {
+            assert_eq!(aggregate(&children), expected, "{children:?}");
+        }
+    }
+}

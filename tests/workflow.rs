@@ -1,0 +1,754 @@
+//! Phase 2: state machine, guards, event chains and derived state.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::BTreeMap;
+
+use milepost::model::*;
+use milepost::projection::*;
+use milepost::store::*;
+use milepost::workflow::*;
+use serde_json::json;
+
+/// A linear history: every commit contains the ones with a smaller number.
+struct Linear;
+
+impl CommitGraph for Linear {
+    fn is_ancestor(
+        &self,
+        repo: &str,
+        ancestor: &str,
+        descendant: &str,
+    ) -> Result<bool, CommitGraphError> {
+        assert_eq!(repo, "core");
+        let number = |commit: &str| {
+            let digits = commit.strip_prefix('c').and_then(|n| n.parse::<u32>().ok());
+            digits.ok_or_else(|| CommitGraphError(format!("unknown commit {commit}")))
+        };
+        Ok(number(ancestor)? <= number(descendant)?)
+    }
+}
+
+/// A PM repository in memory with controlled event times.
+struct World {
+    snapshot: Snapshot,
+    now: u64,
+}
+
+impl World {
+    fn new() -> Self {
+        let workflow = json!({
+            "schema": 1, "type": "code", "initial": "open",
+            "states": {
+                "open": {}, "in_progress": {}, "review": {},
+                "done": {"final": "success"}, "released": {"final": "success"},
+                "cancelled": {"final": "cancelled"}
+            },
+            "transitions": [
+                {"from": "open", "to": "in_progress", "guards": ["deps_done"]},
+                {"from": "in_progress", "to": "review", "guards": ["has_commit"]},
+                {"from": "review", "to": "in_progress"},
+                {"from": "review", "to": "done", "guards": ["tests_pass"]},
+                {"from": "done", "to": "released", "guards": ["has_release"]},
+                {"from": "done", "to": "in_progress"},
+                {"from": "*", "to": "cancelled"}
+            ]
+        });
+        let workflow = parse(workflow.to_string().as_bytes()).unwrap();
+        Self {
+            snapshot: Snapshot {
+                workflows: BTreeMap::from([("code".to_owned(), workflow)]),
+                ..Snapshot::default()
+            },
+            now: 1000,
+        }
+    }
+
+    fn milestone(&mut self) -> Id {
+        let id = Id::generate();
+        let milestone = Milestone {
+            schema: 1,
+            id,
+            title: "M".into(),
+            description: String::new(),
+        };
+        self.snapshot.milestones.insert(id, milestone);
+        id
+    }
+
+    fn story(&mut self, milestone: Option<Id>) -> Id {
+        let id = Id::generate();
+        let story = Story {
+            schema: 1,
+            id,
+            milestone,
+            title: "S".into(),
+            description: String::new(),
+        };
+        self.snapshot.stories.insert(id, story);
+        id
+    }
+
+    fn task(&mut self, story: Id, depends_on: &[Id]) -> Id {
+        let id = Id::generate();
+        let task = Task {
+            schema: 1,
+            id,
+            kind: "code".into(),
+            story,
+            title: "T".into(),
+            description: String::new(),
+            repo: "core".into(),
+            depends_on: depends_on.to_vec(),
+            contracts: Vec::new(),
+            tests: Vec::new(),
+        };
+        self.snapshot
+            .tasks
+            .insert(id, TaskRecord::new(task, Vec::new()));
+        id
+    }
+
+    fn lone_task(&mut self) -> Id {
+        let story = self.story(None);
+        self.task(story, &[])
+    }
+
+    fn add_at(&mut self, task: Id, at: u64, kind: EventKind) -> Id {
+        let mut event = Event::new("test", kind);
+        event.at = at;
+        let id = event.id;
+        let record = self.snapshot.tasks.remove(&task).unwrap();
+        let mut events = record.events;
+        events.push(event);
+        self.snapshot
+            .tasks
+            .insert(task, TaskRecord::new(record.task, events));
+        id
+    }
+
+    fn add(&mut self, task: Id, kind: EventKind) -> Id {
+        self.now += 1;
+        self.add_at(task, self.now, kind)
+    }
+
+    fn link(&mut self, task: Id, kind: LinkKind, commit: &str) -> Id {
+        let value = "ref".to_owned();
+        self.add(
+            task,
+            EventKind::Link(Link {
+                kind,
+                value,
+                commit: commit.into(),
+            }),
+        )
+    }
+
+    /// Stores a transition without any checks, like a git merge would.
+    fn raw(&mut self, task: Id, from: &str, to: &str, prev: &[Id]) -> Id {
+        self.add(task, transition(from, to, prev))
+    }
+
+    fn plan(&self, task: Id, to: &str, reason: Option<&str>) -> Result<Transition, MoveError> {
+        let force = reason.map(|reason| Force { reason });
+        let request = MoveRequest { task, to, force };
+        plan_move(&self.snapshot, &self.project(), &Linear, request)
+    }
+
+    fn go(&mut self, task: Id, to: &str) -> Result<Id, MoveError> {
+        let transition = self.plan(task, to, None)?;
+        Ok(self.add(task, EventKind::Transition(transition)))
+    }
+
+    fn force(&mut self, task: Id, to: &str) -> Id {
+        let transition = self.plan(task, to, Some("because")).unwrap();
+        self.add(task, EventKind::Transition(transition))
+    }
+
+    /// Moves a task along the regular path into a final state.
+    fn finish(&mut self, task: Id) {
+        self.go(task, "in_progress").unwrap();
+        self.link(task, LinkKind::Commit, "c1");
+        self.go(task, "review").unwrap();
+        self.go(task, "done").unwrap();
+    }
+
+    fn project(&self) -> Projection {
+        Projection::new(&self.snapshot)
+    }
+
+    fn derived(&self, task: Id) -> TaskProjection {
+        self.project().tasks.remove(&task).unwrap()
+    }
+
+    fn state(&self, task: Id) -> String {
+        self.derived(task).state.unwrap()
+    }
+
+    fn edit(&mut self, task: Id) -> &mut TaskRecord {
+        self.snapshot.tasks.get_mut(&task).unwrap()
+    }
+}
+
+fn transition(from: &str, to: &str, prev: &[Id]) -> EventKind {
+    EventKind::Transition(Transition {
+        from: from.into(),
+        to: to.into(),
+        prev: prev.to_vec(),
+        evidence: None,
+        forced: false,
+        reason: None,
+    })
+}
+
+fn failures(error: MoveError) -> Vec<(Guard, GuardFailureReason)> {
+    match error {
+        MoveError::GuardsFailed { failures, .. } => {
+            failures.into_iter().map(|f| (f.guard, f.reason)).collect()
+        }
+        other => panic!("expected failed guards, got {other:?}"),
+    }
+}
+
+// --- transitions ---
+
+#[test]
+fn regular_path_builds_a_linear_chain() {
+    let mut world = World::new();
+    let task = world.lone_task();
+    assert_eq!(world.state(task), "open");
+    assert_eq!(world.derived(task).category, Some(Category::Todo));
+
+    let first = world.go(task, "in_progress").unwrap();
+    assert_eq!(world.derived(task).category, Some(Category::Active));
+    world.link(task, LinkKind::Commit, "c1");
+    let next = world.plan(task, "review", None).unwrap();
+    assert_eq!(
+        (next.from.as_str(), next.prev),
+        ("in_progress", vec![first])
+    );
+    world.go(task, "review").unwrap();
+    let last = world.go(task, "done").unwrap();
+
+    let derived = world.derived(task);
+    assert_eq!(derived.state.as_deref(), Some("done"));
+    assert_eq!(derived.category, Some(Category::Success));
+    assert_eq!(derived.chain.heads, [last]);
+    assert!(!derived.chain.is_conflict());
+    assert!(derived.chain.missing_prev.is_empty() && derived.chain.cycles.is_empty());
+}
+
+#[test]
+fn final_states_can_be_left_again() {
+    let mut world = World::new();
+    let task = world.lone_task();
+    world.finish(task);
+    world.go(task, "in_progress").unwrap();
+    assert_eq!(world.derived(task).category, Some(Category::Active));
+    world.go(task, "cancelled").unwrap();
+    assert_eq!(world.derived(task).category, Some(Category::Cancelled));
+}
+
+#[test]
+fn invalid_transitions() {
+    let mut world = World::new();
+    let task = world.lone_task();
+    assert_eq!(
+        world.plan(task, "done", None),
+        Err(MoveError::InvalidTransition {
+            from: "open".into(),
+            to: "done".into(),
+            allowed: vec!["cancelled".into(), "in_progress".into()],
+        })
+    );
+    assert!(matches!(
+        world.plan(task, "nowhere", None),
+        Err(MoveError::UnknownState { .. })
+    ));
+    let unknown = Id::generate();
+    assert_eq!(
+        world.plan(unknown, "done", None),
+        Err(MoveError::TaskNotFound(unknown))
+    );
+
+    // The wildcard covers every state except its own target.
+    world.go(task, "cancelled").unwrap();
+    assert!(matches!(
+        world.plan(task, "cancelled", None),
+        Err(MoveError::InvalidTransition { .. })
+    ));
+}
+
+#[test]
+fn an_exact_rule_takes_precedence_over_the_wildcard() {
+    let mut world = World::new();
+    let task = world.lone_task();
+    let rule = TransitionRule {
+        from: "open".into(),
+        to: "cancelled".into(),
+        guards: vec![Guard::HasCommit],
+    };
+    world
+        .snapshot
+        .workflows
+        .get_mut("code")
+        .unwrap()
+        .transitions
+        .push(rule);
+    let error = world.plan(task, "cancelled", None).unwrap_err();
+    assert_eq!(
+        failures(error),
+        [(Guard::HasCommit, GuardFailureReason::NoCommit)]
+    );
+}
+
+#[test]
+fn force_skips_guards_but_not_the_workflow() {
+    let mut world = World::new();
+    let task = world.lone_task();
+    world.go(task, "in_progress").unwrap();
+    assert!(world.plan(task, "review", None).is_err());
+
+    let forced = world.plan(task, "review", Some("hotfix")).unwrap();
+    assert!(forced.forced && forced.evidence.is_none());
+    assert_eq!(forced.reason.as_deref(), Some("hotfix"));
+
+    assert_eq!(
+        world.plan(task, "review", Some(" ")),
+        Err(MoveError::MissingReason)
+    );
+    assert!(matches!(
+        world.plan(task, "released", Some("hotfix")),
+        Err(MoveError::InvalidTransition { .. })
+    ));
+}
+
+#[test]
+fn moves_need_a_workflow_and_readable_events() {
+    let mut world = World::new();
+    let task = world.lone_task();
+    world.edit(task).events_complete = false;
+    assert_eq!(world.derived(task).state, None);
+    assert_eq!(
+        world.plan(task, "cancelled", Some("x")),
+        Err(MoveError::EventsUnreadable(task))
+    );
+
+    let task = world.lone_task();
+    world.edit(task).task.kind = "doc".into();
+    assert_eq!(world.derived(task).category, None);
+    assert_eq!(
+        world.plan(task, "cancelled", None),
+        Err(MoveError::WorkflowUnavailable("doc".into()))
+    );
+}
+
+#[test]
+fn a_state_the_workflow_no_longer_defines() {
+    let mut world = World::new();
+    let task = world.lone_task();
+    world.raw(task, "open", "testing", &[]);
+    let derived = world.derived(task);
+    assert_eq!(
+        (derived.state.as_deref(), derived.category),
+        (Some("testing"), None)
+    );
+    world.go(task, "cancelled").unwrap();
+    assert_eq!(world.state(task), "cancelled");
+}
+
+// --- guards ---
+
+#[test]
+fn deps_done_needs_success_across_stories() {
+    let mut world = World::new();
+    let (first, second) = (world.lone_task(), world.lone_task());
+    let missing = Id::generate();
+    let story = world.story(None);
+    let task = world.task(story, &[first, second, missing]);
+    let unmet = |world: &World| failures(world.plan(task, "in_progress", None).unwrap_err());
+    let expected = |ids: &[Id]| {
+        [(
+            Guard::DepsDone,
+            GuardFailureReason::UnmetDependencies(ids.to_vec()),
+        )]
+    };
+
+    assert_eq!(unmet(&world), expected(&[first, second, missing]));
+    world.finish(first);
+    world.go(second, "cancelled").unwrap();
+    assert_eq!(unmet(&world), expected(&[second, missing]));
+
+    world.edit(task).task.depends_on = vec![first];
+    world.go(task, "in_progress").unwrap();
+    // Reopening the dependency is visible again right away.
+    world.go(first, "in_progress").unwrap();
+    assert_eq!(world.derived(task).unmet_dependencies, [first]);
+}
+
+#[test]
+fn has_commit_accepts_commits_and_branches_but_not_releases() {
+    for (kind, accepted) in [
+        (LinkKind::Commit, true),
+        (LinkKind::Branch, true),
+        (LinkKind::Release, false),
+    ] {
+        let mut world = World::new();
+        let task = world.lone_task();
+        world.go(task, "in_progress").unwrap();
+        world.link(task, kind, "c1");
+        assert_eq!(
+            world.plan(task, "review", None).is_ok(),
+            accepted,
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
+fn current_commit_is_the_newest_link_except_releases() {
+    let mut world = World::new();
+    let task = world.lone_task();
+    assert_eq!(world.derived(task).current_commit, None);
+    world.link(task, LinkKind::Commit, "c1");
+    world.link(task, LinkKind::Branch, "c2");
+    world.link(task, LinkKind::Release, "c3");
+    assert_eq!(world.derived(task).current_commit.as_deref(), Some("c2"));
+
+    // `at` decides, not the order of creation; the id breaks ties.
+    let link = |commit: &str| {
+        let value = commit.to_owned();
+        EventKind::Link(Link {
+            kind: LinkKind::Commit,
+            value,
+            commit: commit.into(),
+        })
+    };
+    world.add_at(task, 1, link("c4"));
+    assert_eq!(world.derived(task).current_commit.as_deref(), Some("c2"));
+    world.add_at(task, 9000, link("c5"));
+    world.add_at(task, 9000, link("c6"));
+    assert_eq!(world.derived(task).current_commit.as_deref(), Some("c6"));
+}
+
+#[test]
+fn has_release_needs_a_release_with_the_current_commit() {
+    let mut world = World::new();
+    let task = world.lone_task();
+    world.finish(task);
+    world.link(task, LinkKind::Commit, "c5");
+    let failure = |world: &World| {
+        let (guard, reason) = failures(world.plan(task, "released", None).unwrap_err()).remove(0);
+        assert_eq!(guard, Guard::HasRelease);
+        reason
+    };
+
+    assert_eq!(failure(&world), GuardFailureReason::NoRelease);
+    world.link(task, LinkKind::Release, "c4");
+    assert_eq!(
+        failure(&world),
+        GuardFailureReason::CommitNotReleased("c5".into())
+    );
+    world.link(task, LinkKind::Release, "gone");
+    world.link(task, LinkKind::Release, "c3");
+    assert!(matches!(
+        failure(&world),
+        GuardFailureReason::HistoryUnavailable(_)
+    ));
+    world.link(task, LinkKind::Release, "c5");
+    assert!(world.plan(task, "released", None).is_ok());
+
+    // A newer commit is not part of the old release.
+    world.link(task, LinkKind::Commit, "c6");
+    assert!(matches!(
+        failure(&world),
+        GuardFailureReason::HistoryUnavailable(_)
+    ));
+    world.link(task, LinkKind::Release, "c7");
+    world.go(task, "released").unwrap();
+}
+
+#[test]
+fn has_release_without_a_commit_fails() {
+    let mut world = World::new();
+    let task = world.lone_task();
+    world.raw(task, "review", "done", &[]);
+    world.link(task, LinkKind::Release, "c1");
+    let error = world.plan(task, "released", None).unwrap_err();
+    assert_eq!(
+        failures(error),
+        [(Guard::HasRelease, GuardFailureReason::NoCommit)]
+    );
+}
+
+/// The gate itself follows in phase 5 and must not be open until then.
+#[test]
+fn tests_pass_is_trivial_without_tests_and_closed_otherwise() {
+    let mut world = World::new();
+    let task = world.lone_task();
+    world.go(task, "in_progress").unwrap();
+    world.link(task, LinkKind::Commit, "c1");
+    world.go(task, "review").unwrap();
+    assert_eq!(world.plan(task, "done", None).unwrap().evidence, None);
+
+    let test = TestDef {
+        id: "a".into(),
+        cmd: "true".into(),
+        timeout: None,
+    };
+    world.edit(task).task.tests.push(test);
+    let error = world.plan(task, "done", None).unwrap_err();
+    assert_eq!(
+        failures(error),
+        [(Guard::TestsPass, GuardFailureReason::TestsNotEvaluated)]
+    );
+    world.force(task, "done");
+    assert_eq!(world.state(task), "done");
+}
+
+#[test]
+fn all_failed_guards_are_reported() {
+    let mut world = World::new();
+    let story = world.story(None);
+    let dependency = world.lone_task();
+    let task = world.task(story, &[dependency]);
+    let rules = &mut world
+        .snapshot
+        .workflows
+        .get_mut("code")
+        .unwrap()
+        .transitions;
+    rules[0].guards = vec![Guard::DepsDone, Guard::HasCommit];
+    let error = world.plan(task, "in_progress", None).unwrap_err();
+    let guards: Vec<Guard> = failures(error)
+        .into_iter()
+        .map(|(guard, _)| guard)
+        .collect();
+    assert_eq!(guards, [Guard::DepsDone, Guard::HasCommit]);
+}
+
+// --- event chains ---
+
+/// The example from section 9.2.
+#[test]
+fn parallel_transitions_are_a_conflict_until_the_next_move() {
+    let mut world = World::new();
+    let task = world.lone_task();
+    let a = world.raw(task, "open", "in_progress", &[]);
+    let b = world.raw(task, "open", "cancelled", &[]);
+
+    let derived = world.derived(task);
+    assert!(derived.chain.is_conflict());
+    assert_eq!(derived.chain.heads, [a, b]);
+    assert_eq!(derived.state.as_deref(), Some("cancelled"));
+
+    // Only the target has to be valid: there is no rule for this transition.
+    assert!(matches!(
+        world.plan(task, "nowhere", None),
+        Err(MoveError::UnknownState { .. })
+    ));
+    let resolution = world.plan(task, "review", None).unwrap();
+    assert_eq!(
+        (resolution.from.as_str(), &resolution.prev),
+        ("cancelled", &vec![a, b])
+    );
+    let head = world.go(task, "review").unwrap();
+
+    let derived = world.derived(task);
+    assert_eq!(derived.chain.heads, [head]);
+    assert_eq!(derived.state.as_deref(), Some("review"));
+    // From here on the normal rules apply again.
+    assert!(matches!(
+        world.plan(task, "released", None),
+        Err(MoveError::InvalidTransition { .. })
+    ));
+}
+
+#[test]
+fn a_fork_in_the_middle_of_a_chain() {
+    let mut world = World::new();
+    let task = world.lone_task();
+    let root = world.raw(task, "open", "in_progress", &[]);
+    let a1 = world.raw(task, "in_progress", "review", &[root]);
+    let a2 = world.raw(task, "review", "done", &[a1]);
+    let b = world.raw(task, "in_progress", "cancelled", &[root]);
+    assert_eq!(world.derived(task).chain.heads, [a2, b]);
+    // Confirming the provisional state resolves the fork as well.
+    world.go(task, "cancelled").unwrap();
+    assert!(!world.derived(task).chain.is_conflict());
+}
+
+#[test]
+fn causality_beats_clock_skew() {
+    let mut world = World::new();
+    let task = world.lone_task();
+    let first = world.add_at(task, 5000, transition("open", "in_progress", &[]));
+    let second = world.add_at(task, 10, transition("in_progress", "review", &[first]));
+    let derived = world.derived(task);
+    assert_eq!(derived.chain.heads, [second]);
+    assert_eq!(derived.state.as_deref(), Some("review"));
+}
+
+#[test]
+fn heads_with_the_same_time_are_ordered_by_id() {
+    let mut world = World::new();
+    let task = world.lone_task();
+    let a = world.add_at(task, 10, transition("open", "in_progress", &[]));
+    let b = world.add_at(task, 10, transition("open", "cancelled", &[]));
+    assert!(a < b);
+    let derived = world.derived(task);
+    assert_eq!(derived.chain.heads, [a, b]);
+    assert_eq!(derived.state.as_deref(), Some("cancelled"));
+}
+
+#[test]
+fn missing_predecessors_are_reported() {
+    let mut world = World::new();
+    let task = world.lone_task();
+    let missing = Id::generate();
+    // A link exists, but it is not a transition.
+    let link = world.link(task, LinkKind::Commit, "c1");
+    let event = world.raw(task, "open", "in_progress", &[missing, link]);
+    let derived = world.derived(task);
+    let expected = [missing, link].map(|prev| MissingPrev { event, prev });
+    assert_eq!(derived.chain.missing_prev, expected);
+    assert_eq!(derived.state.as_deref(), Some("in_progress"));
+}
+
+#[test]
+fn the_next_move_leads_out_of_a_cycle_without_head() {
+    let mut world = World::new();
+    let task = world.lone_task();
+    let a = world.raw(task, "open", "in_progress", &[]);
+    let b = world.raw(task, "in_progress", "review", &[a]);
+    let EventKind::Transition(first) = &mut world.edit(task).events[0].kind else {
+        panic!("expected a transition");
+    };
+    first.prev = vec![b];
+
+    let derived = world.derived(task);
+    assert_eq!(derived.chain.cycles, [vec![a, b]]);
+    assert!(derived.chain.heads.is_empty());
+    assert_eq!(derived.state.as_deref(), Some("review"));
+
+    let head = world.go(task, "in_progress").unwrap();
+    let derived = world.derived(task);
+    assert_eq!(derived.chain.heads, [head]);
+    assert_eq!(derived.state.as_deref(), Some("in_progress"));
+}
+
+// --- dependencies, stories, milestones ---
+
+#[test]
+fn dependency_cycles() {
+    let mut world = World::new();
+    let story = world.story(None);
+    let a = world.task(story, &[]);
+    let b = world.task(story, &[a]);
+    let c = world.task(story, &[b]);
+    assert!(world.project().dependency_cycles.is_empty());
+    world.edit(a).task.depends_on = vec![b];
+    assert_eq!(world.project().dependency_cycles, [vec![a, b]]);
+    world.edit(c).task.depends_on = vec![c];
+    assert_eq!(world.project().dependency_cycles, [vec![a, b], vec![c]]);
+}
+
+#[test]
+fn story_status() {
+    let mut world = World::new();
+    let story = world.story(None);
+    let status = |world: &World| world.project().stories[&story];
+    assert_eq!(status(&world), Category::Todo);
+
+    let (a, b) = (world.task(story, &[]), world.task(story, &[]));
+    // Tasks of other stories have no influence.
+    let other = world.lone_task();
+    world.finish(other);
+    assert_eq!(status(&world), Category::Todo);
+
+    world.finish(a);
+    assert_eq!(status(&world), Category::Active);
+    world.go(b, "cancelled").unwrap();
+    assert_eq!(status(&world), Category::Success);
+    world.go(a, "cancelled").unwrap();
+    assert_eq!(status(&world), Category::Cancelled);
+}
+
+#[test]
+fn a_story_is_not_done_while_a_task_is_unreadable() {
+    let mut world = World::new();
+    let story = world.story(None);
+    let (a, b) = (world.task(story, &[]), world.task(story, &[]));
+    world.finish(a);
+    world.finish(b);
+    assert_eq!(world.project().stories[&story], Category::Success);
+    world.edit(b).events_complete = false;
+    assert_eq!(world.project().stories[&story], Category::Active);
+}
+
+#[test]
+fn milestone_status() {
+    let mut world = World::new();
+    let milestone = world.milestone();
+    let status = |world: &World| world.project().milestones[&milestone];
+    assert_eq!(status(&world), Category::Todo);
+
+    let (first, second) = (world.story(Some(milestone)), world.story(Some(milestone)));
+    let (a, b) = (world.task(first, &[]), world.task(second, &[]));
+    assert_eq!(status(&world), Category::Todo);
+    world.finish(a);
+    assert_eq!(status(&world), Category::Active);
+    world.go(b, "cancelled").unwrap();
+    assert_eq!(status(&world), Category::Success);
+    world.go(a, "cancelled").unwrap();
+    assert_eq!(status(&world), Category::Cancelled);
+}
+
+// --- together with real files ---
+
+/// Two clones write in parallel, git merges the files, the next move decides.
+#[test]
+fn conflict_and_resolution_on_disk() {
+    let world = World::new();
+    let dir = tempfile::tempdir().unwrap();
+    let write = |path: &str, text: String| std::fs::write(dir.path().join(path), text).unwrap();
+    write(
+        "milepost.json",
+        json!({"schema": 1, "name": "test"}).to_string(),
+    );
+    std::fs::create_dir(dir.path().join("workflows")).unwrap();
+    let workflow = &world.snapshot.workflows["code"];
+    write(
+        "workflows/code.json",
+        serde_json::to_string(workflow).unwrap(),
+    );
+
+    let repo = PmRepo::open(dir.path()).unwrap();
+    let mut source = World::new();
+    let task = source.lone_task();
+    repo.write_task(&source.snapshot.tasks[&task].task).unwrap();
+
+    let plan = |to| {
+        let snapshot = repo.load();
+        assert!(snapshot.problems.is_empty(), "{:?}", snapshot.problems);
+        let request = MoveRequest {
+            task,
+            to,
+            force: None,
+        };
+        let transition =
+            plan_move(&snapshot, &Projection::new(&snapshot), &Linear, request).unwrap();
+        Event::new("test", EventKind::Transition(transition))
+    };
+    // Both are planned before either of them is stored.
+    let parallel = [plan("in_progress"), plan("cancelled")];
+    for event in &parallel {
+        repo.append_event(task, event).unwrap();
+    }
+    let derived = |repo: &PmRepo| Projection::new(&repo.load()).tasks.remove(&task).unwrap();
+    assert!(derived(&repo).chain.is_conflict());
+
+    repo.append_event(task, &plan("in_progress")).unwrap();
+    let resolved = derived(&repo);
+    assert!(!resolved.chain.is_conflict());
+    assert_eq!(resolved.state.as_deref(), Some("in_progress"));
+}

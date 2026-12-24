@@ -1,0 +1,148 @@
+# Offene Fragen zur Spezifikation
+
+Stand: 24.12.2026, nach Phase 1 und 2. Jeder Punkt nennt die offene Stelle in
+`DESIGN.md` und die umgesetzte Lesart, die zugleich mein Vorschlag ist, sofern
+nichts anderes dabeisteht. `DESIGN.md` selbst ist unverändert.
+
+## A. Bitte zuerst entscheiden
+
+Diese Punkte ändern das Verhalten spürbar.
+
+**A1. Gehört die Auswertung von `tests_pass` zu Phase 2 oder 5?** (15)
+Phase 2 nennt "Guards (ohne Testausführung)", Phase 5 nennt ausdrücklich "Guard
+`tests_pass` nach 9.4".
+*Umgesetzt:* Phase 5. Bis dahin ist der Guard für Tasks ohne Tests erfüllt und
+für Tasks mit Tests immer gesperrt. `--force` funktioniert. Auch der Teststatus
+in `projection/` folgt erst in Phase 5.
+
+**A2. Eine Verzweigung umgeht alle Guards.** (9.2)
+Ein Auflösungs-Event wird "nur auf einen gültigen Zielzustand geprüft". Damit
+kann ein Task mit zwei Köpfen ohne grüne Tests und ohne `--force` nach `done`
+wechseln, und das Event enthält keine `evidence`.
+*Umgesetzt:* wörtlich so.
+*Vorschlag:* Spezifikation ändern. Gibt es vom Zustand mindestens eines Kopfes
+eine Regel zum Ziel, gelten deren Guards. Sonst ist `--force` nötig.
+
+**A3. Story mit offenen und abgebrochenen Tasks.** (9.5)
+Ein Task `todo`, einer abgebrochen: Nach dem Wortlaut greift "sonst → in
+Arbeit", obwohl niemand daran arbeitet.
+*Umgesetzt:* wörtlich, also "in Arbeit".
+*Vorschlag:* Abgebrochene Tasks ignorieren, solange es andere gibt. Dann wäre
+die Story "offen".
+
+**A4. Darf `--force` auch Übergänge erzwingen, die der Workflow nicht kennt?** (9.3)
+*Umgesetzt:* Nein. "Ignoriert Guards" heißt nur Guards. Der Übergang muss im
+Workflow stehen.
+
+**A5. Unlesbare Event-Datei eines Tasks.** (7)
+Aus den übrigen Events ließe sich ein falscher Status ableiten.
+*Umgesetzt:* Das übrige Repo bleibt nutzbar. Der Status dieses Tasks ist
+unbekannt, `move` wird auch mit `--force` abgelehnt, und seine Story gilt
+höchstens als "in Arbeit". Ist `task.json` selbst unlesbar, ist die Story nicht
+bekannt. Der Task fehlt dann in deren Status und erscheint nur als Problem.
+
+**A6. Sprache der Meldungen.**
+Die Spezifikation ist deutsch und zitiert deutsche Meldungen, das Projekt soll
+Open Source werden.
+*Umgesetzt:* Code, Kommentare und Meldungen auf Englisch.
+
+## B. Kleinere Festlegungen in Phase 1
+
+**B1. PM-Repo-Suche.** (6) Ein Pfad aus `--pm` oder `MILEPOST_PM` muss das
+Wurzelverzeichnis selbst sein. Fehlt dort der Marker, ist das ein Fehler ohne
+Rückfall auf den nächsten Schritt. Eine leere Variable gilt als nicht gesetzt.
+
+**B2. Pflichtfelder.** (8) Optional beim Lesen sind `description`, `depends_on`,
+`contracts`, `tests`, `guards`, `story.milestone` und alle Felder in
+`local.json` außer `schema`. Alle anderen Felder sind Pflicht, auch
+`task.type`: Der Standard `code` gilt nur beim Anlegen.
+
+**B3. Fehlende Dateien.** (7, 8.1) Ein fehlendes `repos.json` bedeutet "keine
+Repos registriert", weil `init` die Datei nicht anlegt. Fehlende
+Unterverzeichnisse gelten als leer, weil git leere Verzeichnisse nicht speichert.
+
+**B4. IDs.** (7) Gültig ist nur die kanonische Schreibweise (UUIDv7, klein, mit
+Bindestrichen). Sie muss dem Datei- bzw. Verzeichnisnamen entsprechen. Präfixe
+haben keine Mindestlänge, Großschreibung und Bindestriche sind dort egal.
+*Vorschlag für Phase 3:* Befehle für einen Typ suchen nur in diesem Typ, `show`
+sucht in Tasks, Stories und Meilensteinen, aber nicht in Events.
+
+**B5. Namen von Workflow-Typen.** (8.3) `type` wird zum Dateinamen, deshalb sind
+nur `A-Z a-z 0-9 . _ -` erlaubt, beginnend mit Buchstabe oder Ziffer. Der `type`
+im Workflow muss dem Dateinamen entsprechen.
+
+**B6. Contract-Pfade.** (8.3) Kein Teil des Pfads unterhalb des PM-Repos darf ein
+Symlink sein, nicht nur die Datei selbst. Leere und `.`-Bestandteile sind
+ungültig. Die Endung `.schema.json` aus Abschnitt 5 wird nicht erzwungen.
+Existenz und Symlinks werden erst bei der Verwendung geprüft, nicht beim Laden.
+
+**B7. Unbekannter Event-Typ oder unbekannter `kind`.** (7) "Unbekannte Felder
+ignorieren" gilt nicht für unbekannte Werte. Solche Events sind ungültig (Folge:
+A5). Neue Event-Typen brauchen damit eine höhere `schema`-Version.
+
+**B8. `test_run`.** (8.4) `duration` wird als ganze Sekunden gelesen, die Einheit
+fehlt in der Spezifikation. `exit_code` ist außer bei `error` optional, weil ein
+Prozess bei Timeout oder Signal keinen hat.
+
+**B9. "Mehr als ein Initialzustand".** (9.1) `initial` ist ein einzelner Text,
+der Fall kann also kaum auftreten. Eine Liste oder ein doppelter Schlüssel
+`initial` wird abgelehnt.
+
+**B10. Fremde Dateien im PM-Repo.** Versteckte Einträge, `*.tmp` und in `events/`
+und `workflows/` alles ohne Endung `.json` werden ignoriert. Verzeichnisse und
+Event-Dateien ohne gültige UUID im Namen werden als Problem gemeldet.
+
+**B11. Schreiben.** (7) Auch bei normalen Dateien wird nach dem `rename` das
+Verzeichnis synchronisiert, was die Spezifikation nur für Events nennt. Der
+Rückfall auf `create_new` greift bei jedem `hard_link`-Fehler außer "existiert
+bereits", weil Dateisysteme fehlende Hardlinks unterschiedlich melden. Beides
+kann nichts überschreiben.
+
+## C. Kleinere Festlegungen in Phase 2
+
+**C1. `*` in Übergängen.** (9.1) `*` gilt für alle Zustände außer dem Ziel selbst
+(`cancelled → cancelled` ist kein Übergang), auch für Zustände, die der Workflow
+nicht mehr kennt. Eine Regel mit konkretem `from` hat Vorrang vor `*`. Ein
+Zustand darf nicht `*` heißen.
+
+**C2. Initialzustand mit `final`.** (9.1) Die Kategorie ist `todo`, weil diese
+Regel zuerst steht. `deps_done` prüft dagegen wörtlich `final: "success"`.
+
+**C3. Kette ohne Kopf.** (9.2) Bilden alle Transitions einen Zyklus, gibt es
+keinen Kopf und damit keinen definierten Status. Dann vertritt das neueste Event
+nach `(at, id)` den Kopf, und das nächste `move` führt aus dem Zyklus heraus.
+
+**C4. Vorgänger im Konflikt.** (9.3) `deps_done` verwendet den vorläufigen Status.
+Nicht existierende Vorgänger gelten als nicht erfüllt.
+
+**C5. Status außerhalb des Workflows.** (9.5) Ein Task mit fehlendem Workflow oder
+undefiniertem Status hat keine Kategorie. Für die Story zählt er als "sonst",
+also "in Arbeit".
+
+**C6. `has_release`.** (9.3) Ein passendes Release genügt, auch wenn andere
+Releases nicht prüfbar sind. Ist keines passend und mindestens eines nicht
+prüfbar, wird das als Grund gemeldet.
+
+**C7. Aufbau der Crate.** (13) Bisher gibt es nur eine Bibliothek. `main.rs` kommt
+in Phase 3 dazu, die CLI nutzt dann dieselbe Bibliothek.
+
+## D. Vor den nächsten Phasen klären
+
+**D1. Woher kommen die Workflows nach `init`?** (5, 9.1, 18; Phase 3)
+`init` legt nur `milepost.json` und `.gitignore` an, Vorlagen sind nach dem MVP
+vorgesehen. Direkt nach `init` lässt sich also kein Task bewegen.
+*Vorschlag:* `code`, `test` und `doc` schon in Phase 3 bei `init` anlegen.
+
+**D2. Unbekannte Felder beim Zurückschreiben.** (7; Phase 3)
+`repo add` und `repo path` ändern bestehende Dateien. Über die Modelle
+geschrieben gingen unbekannte Felder verloren.
+*Vorschlag:* In diesen Fällen das JSON-Dokument selbst ändern.
+
+**D3. Format von `contracts_hash`.** (8.4; Phase 5)
+Pfad und Bytes ohne Trennung aneinanderzuhängen ist nicht eindeutig.
+*Vorschlag:* Vor Pfad und Inhalt jeweils die Länge als 8 Byte (Big Endian)
+schreiben. Doppelte Pfade zählen einmal.
+
+**D4. `test_run` ohne aktuellen Commit.** (8.4, 10.1; Phase 5)
+`commit` ist ein Pflichtfeld, ohne Link gibt es aber keinen Wert.
+*Vorschlag:* `task test` bricht mit Fehler ab und schreibt kein Event.
