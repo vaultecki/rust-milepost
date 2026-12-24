@@ -102,7 +102,7 @@ impl Projection {
 
 fn project_task(record: &TaskRecord, workflow: Option<&Workflow>) -> TaskProjection {
     let chain = Chain::new(&record.events);
-    let state = if !record.events_complete {
+    let state = if !record.events_complete() {
         None
     } else if let Some(state) = &chain.state {
         Some(state.clone())
@@ -116,7 +116,7 @@ fn project_task(record: &TaskRecord, workflow: Option<&Workflow>) -> TaskProject
             Some((state == workflow.initial, definition.final_))
         });
     let current_commit = record
-        .events_complete
+        .events_complete()
         .then(|| current_commit(&record.events))
         .flatten();
 
@@ -168,17 +168,22 @@ fn aggregate_by_parent<'a>(
 
 /// The rules of section 9.5. Unknown children fall under "otherwise".
 fn aggregate(children: &[Option<Category>]) -> Category {
-    let all = |wanted: &[Category]| {
-        children
-            .iter()
-            .all(|child| child.is_some_and(|child| wanted.contains(&child)))
-    };
-    // Also covers "no children", for which `all` is true.
-    if all(&[Category::Todo]) {
+    // Cancelled children do not count as long as there are others.
+    let others: Vec<_> = children
+        .iter()
+        .filter(|child| **child != Some(Category::Cancelled))
+        .collect();
+    if others.is_empty() {
+        return if children.is_empty() {
+            Category::Todo
+        } else {
+            Category::Cancelled
+        };
+    }
+    let all = |wanted| others.iter().all(|child| **child == Some(wanted));
+    if all(Category::Todo) {
         Category::Todo
-    } else if all(&[Category::Cancelled]) {
-        Category::Cancelled
-    } else if all(&[Category::Success, Category::Cancelled]) {
+    } else if all(Category::Success) {
         Category::Success
     } else {
         Category::Active
@@ -200,7 +205,10 @@ mod tests {
             (vec![Some(Success), Some(Cancelled)], Success),
             (vec![Some(Active)], Active),
             (vec![Some(Todo), Some(Success)], Active),
-            (vec![Some(Todo), Some(Cancelled)], Active),
+            (vec![Some(Todo), Some(Cancelled)], Todo),
+            (vec![Some(Todo), Some(Success), Some(Cancelled)], Active),
+            (vec![Some(Active), Some(Cancelled)], Active),
+            (vec![None, Some(Cancelled)], Active),
             (vec![Some(Success), None], Active),
         ] {
             assert_eq!(aggregate(&children), expected, "{children:?}");

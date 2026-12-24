@@ -326,11 +326,17 @@ fn force_skips_guards_but_not_the_workflow() {
 fn moves_need_a_workflow_and_readable_events() {
     let mut world = World::new();
     let task = world.lone_task();
-    world.edit(task).events_complete = false;
+    let path = std::path::PathBuf::from("events/broken.json");
+    world.edit(task).unreadable_events.push(path.clone());
     assert_eq!(world.derived(task).state, None);
+    let error = world.plan(task, "cancelled", Some("x")).unwrap_err();
+    assert!(error.to_string().contains("events/broken.json"), "{error}");
     assert_eq!(
-        world.plan(task, "cancelled", Some("x")),
-        Err(MoveError::EventsUnreadable(task))
+        error,
+        MoveError::EventsUnreadable {
+            task,
+            paths: vec![path]
+        }
     );
 
     let task = world.lone_task();
@@ -352,8 +358,18 @@ fn a_state_the_workflow_no_longer_defines() {
         (derived.state.as_deref(), derived.category),
         (Some("testing"), None)
     );
-    world.go(task, "cancelled").unwrap();
-    assert_eq!(world.state(task), "cancelled");
+    assert!(world.plan(task, "cancelled", None).is_ok());
+    // There may be no way on from here, so force can set any defined state.
+    assert!(matches!(
+        world.plan(task, "done", None),
+        Err(MoveError::InvalidTransition { .. })
+    ));
+    assert!(matches!(
+        world.plan(task, "gone", Some("x")),
+        Err(MoveError::UnknownState { .. })
+    ));
+    world.force(task, "done");
+    assert_eq!(world.state(task), "done");
 }
 
 // --- guards ---
@@ -541,11 +557,17 @@ fn parallel_transitions_are_a_conflict_until_the_next_move() {
     assert_eq!(derived.chain.heads, [a, b]);
     assert_eq!(derived.state.as_deref(), Some("cancelled"));
 
-    // Only the target has to be valid: there is no rule for this transition.
     assert!(matches!(
-        world.plan(task, "nowhere", None),
+        world.plan(task, "nowhere", Some("x")),
         Err(MoveError::UnknownState { .. })
     ));
+    // The provisional head has no rule for "review", but the other one does.
+    let error = world.plan(task, "review", None).unwrap_err();
+    assert_eq!(
+        failures(error),
+        [(Guard::HasCommit, GuardFailureReason::NoCommit)]
+    );
+    world.link(task, LinkKind::Commit, "c1");
     let resolution = world.plan(task, "review", None).unwrap();
     assert_eq!(
         (resolution.from.as_str(), &resolution.prev),
@@ -556,11 +578,55 @@ fn parallel_transitions_are_a_conflict_until_the_next_move() {
     let derived = world.derived(task);
     assert_eq!(derived.chain.heads, [head]);
     assert_eq!(derived.state.as_deref(), Some("review"));
-    // From here on the normal rules apply again.
-    assert!(matches!(
-        world.plan(task, "released", None),
-        Err(MoveError::InvalidTransition { .. })
-    ));
+}
+
+#[test]
+fn resolving_a_fork_without_any_rule_needs_force() {
+    let mut world = World::new();
+    let task = world.lone_task();
+    let a = world.raw(task, "open", "in_progress", &[]);
+    let b = world.raw(task, "open", "in_progress", &[]);
+    assert_eq!(
+        world.plan(task, "done", None),
+        Err(MoveError::ResolutionNeedsForce {
+            heads: vec!["in_progress".into(), "in_progress".into()],
+            to: "done".into(),
+            allowed: vec!["cancelled".into(), "review".into()],
+        })
+    );
+    let forced = world.plan(task, "done", Some("agreed")).unwrap();
+    assert!(forced.forced);
+    assert_eq!(forced.prev, [a, b]);
+}
+
+/// The provisional head decides first, even if its guards fail and those of
+/// another head would not.
+#[test]
+fn the_provisional_head_takes_precedence() {
+    let mut world = World::new();
+    let task = world.lone_task();
+    world.raw(task, "review", "done", &[]);
+    world.raw(task, "review", "open", &[]);
+    let missing = Id::generate();
+    world.edit(task).task.depends_on = vec![missing];
+    let error = world.plan(task, "in_progress", None).unwrap_err();
+    assert_eq!(
+        failures(error),
+        [(
+            Guard::DepsDone,
+            GuardFailureReason::UnmetDependencies(vec![missing])
+        )]
+    );
+}
+
+#[test]
+fn a_fork_can_always_be_cancelled() {
+    let mut world = World::new();
+    let task = world.lone_task();
+    world.raw(task, "open", "cancelled", &[]);
+    world.raw(task, "open", "cancelled", &[]);
+    world.go(task, "cancelled").unwrap();
+    assert!(!world.derived(task).chain.is_conflict());
 }
 
 #[test]
@@ -669,7 +735,11 @@ fn story_status() {
     assert_eq!(status(&world), Category::Active);
     world.go(b, "cancelled").unwrap();
     assert_eq!(status(&world), Category::Success);
+    // The cancelled task does not count next to an open one.
+    let c = world.task(story, &[]);
     world.go(a, "cancelled").unwrap();
+    assert_eq!(status(&world), Category::Todo);
+    world.go(c, "cancelled").unwrap();
     assert_eq!(status(&world), Category::Cancelled);
 }
 
@@ -681,7 +751,7 @@ fn a_story_is_not_done_while_a_task_is_unreadable() {
     world.finish(a);
     world.finish(b);
     assert_eq!(world.project().stories[&story], Category::Success);
-    world.edit(b).events_complete = false;
+    world.edit(b).unreadable_events.push("broken.json".into());
     assert_eq!(world.project().stories[&story], Category::Active);
 }
 
@@ -747,8 +817,8 @@ fn conflict_and_resolution_on_disk() {
     let derived = |repo: &PmRepo| Projection::new(&repo.load()).tasks.remove(&task).unwrap();
     assert!(derived(&repo).chain.is_conflict());
 
-    repo.append_event(task, &plan("in_progress")).unwrap();
+    repo.append_event(task, &plan("cancelled")).unwrap();
     let resolved = derived(&repo);
     assert!(!resolved.chain.is_conflict());
-    assert_eq!(resolved.state.as_deref(), Some("in_progress"));
+    assert_eq!(resolved.state.as_deref(), Some("cancelled"));
 }

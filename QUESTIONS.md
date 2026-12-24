@@ -1,4 +1,20 @@
-# Offene Fragen zur Spezifikation
+# Fragen zur Spezifikation
+
+# Offen
+
+Jeder Punkt nennt die offene Stelle in `DESIGN.md`, die umgesetzte Lesart und,
+wo er davon abweicht, meinen Vorschlag.
+
+## E. Aus Phase 3
+
+**E1. Einen der Köpfe bestätigen braucht `--force`.** (9.2)
+Folge von A2: Im Beispiel aus 9.2 (`in_progress` und `cancelled`) führt von
+keinem Kopf eine Regel nach `in_progress`. Wer genau diesen Stand behalten will,
+braucht `--force`. Dasselbe gilt, wenn zwei Personen gleichzeitig
+`open -> in_progress` ausgeführt haben, was der häufigste Fall sein dürfte.
+*Umgesetzt:* wörtlich, also mit `--force`.
+*Vorschlag:* Ist das Ziel der Zustand eines Kopfes, gelten die Guards der Regel,
+über die dieser Kopf erreicht wurde (`from -> to` seines Events).
 
 # Entschieden
 

@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use super::guards::{CommitGraph, GuardContext, GuardFailure, evaluate};
 use crate::model::{Id, Transition, TransitionRule, Workflow};
 use crate::projection::Projection;
@@ -10,7 +12,8 @@ pub struct MoveRequest<'a> {
     pub force: Option<Force<'a>>,
 }
 
-/// Ignores guards, but not the workflow itself (section 9.3).
+/// Ignores guards. The transition must still exist in the workflow, unless the
+/// current state is undefined or a fork is resolved (section 9.3).
 #[derive(Debug, Clone, Copy)]
 pub struct Force<'a> {
     pub reason: &'a str,
@@ -20,8 +23,11 @@ pub struct Force<'a> {
 pub enum MoveError {
     #[error("task {0} does not exist")]
     TaskNotFound(Id),
-    #[error("task {0} has unreadable events, so its state is unknown")]
-    EventsUnreadable(Id),
+    #[error(
+        "the state of task {task} is unknown, because these events are unreadable: {}",
+        join_paths(paths)
+    )]
+    EventsUnreadable { task: Id, paths: Vec<PathBuf> },
     #[error("there is no valid workflow '{0}'")]
     WorkflowUnavailable(String),
     #[error("state '{to}' is not defined; possible states: {}", states.join(", "))]
@@ -29,6 +35,18 @@ pub enum MoveError {
     #[error("no transition from '{from}' to '{to}'; possible targets: {}", allowed.join(", "))]
     InvalidTransition {
         from: String,
+        to: String,
+        allowed: Vec<String>,
+    },
+    #[error(
+        "the task has parallel transitions to {}, and the workflow leads from none of them to '{to}'; \
+         force the move or choose one of: {}",
+        heads.join(", "),
+        allowed.join(", ")
+    )]
+    ResolutionNeedsForce {
+        /// States of the heads, the provisional one first.
+        heads: Vec<String>,
         to: String,
         allowed: Vec<String>,
     },
@@ -40,6 +58,14 @@ pub enum MoveError {
     },
     #[error("a forced transition needs a reason")]
     MissingReason,
+}
+
+fn join_paths(paths: &[PathBuf]) -> String {
+    let texts: Vec<String> = paths
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect();
+    texts.join(", ")
 }
 
 fn join(failures: &[GuardFailure]) -> String {
@@ -63,8 +89,11 @@ pub fn plan_move(
     let (Some(record), Some(derived)) = (snapshot.tasks.get(&id), projection.tasks.get(&id)) else {
         return Err(MoveError::TaskNotFound(id));
     };
-    if !record.events_complete {
-        return Err(MoveError::EventsUnreadable(id));
+    if !record.events_complete() {
+        return Err(MoveError::EventsUnreadable {
+            task: id,
+            paths: record.unreadable_events.clone(),
+        });
     }
     let kind = &record.task.kind;
     let (Some(workflow), Some(from)) = (snapshot.workflows.get(kind), &derived.state) else {
@@ -80,15 +109,21 @@ pub fn plan_move(
         });
     }
 
-    // A move that resolves a fork is only checked for a valid target state
-    // (section 9.2), so neither rules nor guards apply.
-    if !derived.chain.is_conflict() {
-        let rule = find_rule(workflow, from, to).ok_or_else(|| MoveError::InvalidTransition {
-            from: from.clone(),
-            to: to.to_owned(),
-            allowed: allowed_targets(workflow, from),
-        })?;
-        if force.is_none() {
+    // Normally one state; when resolving a fork, those of all heads with the
+    // provisional one first (section 9.2).
+    let resolving = derived.chain.is_conflict();
+    let sources: Vec<&str> = if resolving {
+        let states = derived.chain.head_states.iter();
+        states.rev().map(String::as_str).collect()
+    } else {
+        vec![from]
+    };
+    let rule = sources
+        .iter()
+        .find_map(|source| find_rule(workflow, source, to, resolving));
+    match (rule, force) {
+        (Some(_), Some(_)) => {}
+        (Some(rule), None) => {
             let context = GuardContext {
                 record,
                 derived,
@@ -102,6 +137,32 @@ pub fn plan_move(
                     failures,
                 });
             }
+        }
+        // There may be no regular way on from here, so force may set any state.
+        (None, Some(_)) if resolving || !workflow.states.contains_key(from) => {}
+        (None, _) => {
+            let states = workflow.states.keys();
+            let allowed = states
+                .filter(|to| {
+                    let mut sources = sources.iter();
+                    sources.any(|source| find_rule(workflow, source, to, resolving).is_some())
+                })
+                .cloned()
+                .collect();
+            let to = to.to_owned();
+            return Err(if resolving {
+                MoveError::ResolutionNeedsForce {
+                    heads: sources.into_iter().map(str::to_owned).collect(),
+                    to,
+                    allowed,
+                }
+            } else {
+                MoveError::InvalidTransition {
+                    from: from.clone(),
+                    to,
+                    allowed,
+                }
+            });
         }
     }
 
@@ -118,22 +179,23 @@ pub fn plan_move(
 }
 
 /// A rule for the exact state takes precedence over a wildcard rule. The
-/// wildcard does not cover the target itself, since that would be no change.
-fn find_rule<'a>(workflow: &'a Workflow, from: &str, to: &str) -> Option<&'a TransitionRule> {
+/// wildcard does not cover the target itself, since that would be no change,
+/// except when resolving a fork: confirming a state is a decision there.
+fn find_rule<'a>(
+    workflow: &'a Workflow,
+    from: &str,
+    to: &str,
+    resolving: bool,
+) -> Option<&'a TransitionRule> {
     let rule = |wanted: &str| {
         workflow
             .transitions
             .iter()
             .find(|rule| rule.from == wanted && rule.to == to)
     };
-    rule(from).or_else(|| (from != to).then(|| rule(TransitionRule::ANY)).flatten())
-}
-
-fn allowed_targets(workflow: &Workflow, from: &str) -> Vec<String> {
-    workflow
-        .states
-        .keys()
-        .filter(|to| find_rule(workflow, from, to).is_some())
-        .cloned()
-        .collect()
+    rule(from).or_else(|| {
+        (resolving || from != to)
+            .then(|| rule(TransitionRule::ANY))
+            .flatten()
+    })
 }

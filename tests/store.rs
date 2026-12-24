@@ -506,7 +506,7 @@ fn leftovers_of_interrupted_writes_are_ignored() {
     let snapshot = repo.load();
     assert!(snapshot.problems.is_empty(), "{:?}", snapshot.problems);
     let record = &snapshot.tasks[&id(TASK)];
-    assert!(record.events.is_empty() && record.events_complete);
+    assert!(record.events.is_empty() && record.events_complete());
 }
 
 #[test]
@@ -550,7 +550,9 @@ fn broken_files_are_all_reported_and_the_rest_stays_usable() {
 
     let record = &snapshot.tasks[&id(TASK)];
     assert_eq!(record.events.len(), 1);
-    assert!(!record.events_complete);
+    let mut unreadable: Vec<_> = broken[..3].iter().map(|path| root.join(path)).collect();
+    unreadable.sort();
+    assert_eq!(record.unreadable_events, unreadable);
 }
 
 #[test]

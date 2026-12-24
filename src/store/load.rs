@@ -23,9 +23,9 @@ pub struct TaskRecord {
     pub task: Task,
     /// Sorted by `(at, id)`.
     pub events: Vec<Event>,
-    /// False if some event could not be read. Nothing reliable can be derived
-    /// from the remaining events then.
-    pub events_complete: bool,
+    /// Events that could not be read. Unless this is empty, nothing reliable
+    /// can be derived from the remaining events.
+    pub unreadable_events: Vec<PathBuf>,
 }
 
 impl TaskRecord {
@@ -34,8 +34,12 @@ impl TaskRecord {
         Self {
             task,
             events,
-            events_complete: true,
+            unreadable_events: Vec::new(),
         }
+    }
+
+    pub fn events_complete(&self) -> bool {
+        self.unreadable_events.is_empty()
     }
 }
 
@@ -131,7 +135,10 @@ impl PmRepo {
             }
         }
         let mut record = TaskRecord::new(task, events);
-        record.events_complete = problems.len() == problems_before;
+        record.unreadable_events = problems[problems_before..]
+            .iter()
+            .filter_map(|problem| problem.path().map(Path::to_owned))
+            .collect();
         record
     }
 }

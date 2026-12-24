@@ -43,6 +43,21 @@ pub enum StoreError {
     TaskNotFound(Id),
 }
 
+impl StoreError {
+    /// The file or directory that caused the error.
+    pub fn path(&self) -> Option<&Path> {
+        match self {
+            Self::Read { path, .. }
+            | Self::Write { path, .. }
+            | Self::Format { path, .. }
+            | Self::LocationMismatch { path, .. }
+            | Self::UnexpectedName { path }
+            | Self::EventExists { path } => Some(path),
+            Self::TaskNotFound(_) => None,
+        }
+    }
+}
+
 /// An opened PM repository. Always reads the working tree, not the last commit.
 #[derive(Debug, Clone)]
 pub struct PmRepo {
