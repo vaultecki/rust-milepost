@@ -21,8 +21,8 @@ pub enum TestStatus {
     Missing,
     /// The test or a contract has changed since, or a contract is unreadable.
     Outdated,
-    Passed,
-    Failed,
+    Pass,
+    Fail,
     Timeout,
     Error,
 }
@@ -39,8 +39,8 @@ impl fmt::Display for TestStatus {
         f.write_str(match self {
             Self::Missing => "missing",
             Self::Outdated => "outdated",
-            Self::Passed => "passed",
-            Self::Failed => "failed",
+            Self::Pass => "pass",
+            Self::Fail => "fail",
             Self::Timeout => "timeout",
             Self::Error => "error",
         })
@@ -77,8 +77,8 @@ fn project_test(record: &TaskRecord, test: &TestDef, commit: Option<&str>) -> Te
             TestStatus::Outdated
         }
         Some((_, run)) => match run.result {
-            TestResult::Pass => TestStatus::Passed,
-            TestResult::Fail => TestStatus::Failed,
+            TestResult::Pass => TestStatus::Pass,
+            TestResult::Fail => TestStatus::Fail,
             TestResult::Timeout => TestStatus::Timeout,
             TestResult::Error => TestStatus::Error,
         },

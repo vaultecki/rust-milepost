@@ -40,6 +40,8 @@ branch moves on, link it again.
 
 ## Tests
 
+Running tests works on Linux and macOS. Elsewhere it fails with `UNSUPPORTED`.
+
 Tests are defined in `task.json`, or with
 `task new --test <id>[:<seconds>]=<cmd>`. Without a timeout, `default_timeout`
 from `.milepost/local.json` applies (60 seconds).
@@ -51,6 +53,9 @@ from `.milepost/local.json` applies (60 seconds).
   commit. It has to install its own dependencies.
 - The contracts of the task are below `$MILEPOST_CONTRACTS_DIR`, for example
   `$MILEPOST_CONTRACTS_DIR/contracts/feature-a/user.schema.json`.
+- If no commit or branch is linked to the task, the command fails and records
+  nothing. If a commit is linked but missing in the local repository, a
+  `test_run` with the result `error` is recorded; push or fetch the commit.
 - When a test ends, processes it has left in the background are ended too.
 - The output is kept in `.milepost/logs/<event-id>.log` (the last 1 MiB). It is
   not needed for the result to be valid.
@@ -94,9 +99,9 @@ Tasks, stories, milestones and events have the fields of their files, see
   - `current_commit`: string or `null`
   - `unmet_dependencies`: ids from `depends_on` that are not completed
   - `test_status`: for each test an object with `test`, `status` and `event`
-    (the run that decides, or `null`). `status` is `passed`, `failed`,
-    `timeout`, `error`, `missing` (no run for the current commit) or `outdated`
-    (test or contract changed since).
+    (the run that decides, or `null`). `status` is the
+    `result` of that run (`pass`, `fail`, `timeout`, `error`), or `missing` (no
+    run for the current commit), or `outdated` (test or contract changed since).
 - **Story, milestone**
   - `status`: `todo`, `active`, `done`, `cancelled`
 
@@ -111,7 +116,7 @@ Each entry of `runs` has the `event` and `log`, the path of the output or
 | Exit | Meaning | Codes |
 |---|---|---|
 | 0 | Success | |
-| 1 | General error | `IO_ERROR`, `SCHEMA_ERROR`, `ALREADY_INITIALIZED`, `ALREADY_EXISTS`, `WORKFLOW_UNAVAILABLE`, `CONTRACT_UNAVAILABLE`, `INTERRUPTED` |
+| 1 | General error | `IO_ERROR`, `SCHEMA_ERROR`, `ALREADY_INITIALIZED`, `ALREADY_EXISTS`, `WORKFLOW_UNAVAILABLE`, `CONTRACT_UNAVAILABLE`, `INTERRUPTED`, `UNSUPPORTED` |
 | 2 | Wrong usage | `USAGE`, `INVALID_ARGUMENT`, `ACTOR_UNKNOWN` |
 | 3 | Not found or ambiguous | `PM_NOT_FOUND`, `NOT_FOUND`, `AMBIGUOUS_ID` |
 | 4 | Move not allowed | `INVALID_TRANSITION`, `GUARD_FAILED` |

@@ -137,7 +137,7 @@ fn move_runs_missing_tests_and_records_the_evidence() {
     assert_eq!(fs::read(&log).unwrap(), b"out\nerr\n");
     // Without the log the result is just as valid.
     fs::remove_file(log).unwrap();
-    assert_eq!(status(&world), "passed");
+    assert_eq!(status(&world), "pass");
     assert_clean(&world);
 }
 
@@ -155,7 +155,7 @@ fn a_failed_test_blocks_until_it_is_run_again() {
     let error = world.fails(&["task", "move", &world.task, "done"], 4, "GUARD_FAILED");
     assert_eq!(
         error["details"]["failures"][0]["tests"][0]["status"],
-        "failed"
+        "fail"
     );
     assert_eq!(runs(&world).len(), 1);
 
@@ -312,13 +312,13 @@ fn contracts_are_provided_with_their_paths_and_invalidate_results() {
         &json!(["contracts/b/user.json", "contracts/a/user.json"]),
     );
     world.ok(&["task", "test", &world.task]);
-    assert_eq!(status(&world), "passed");
+    assert_eq!(status(&world), "pass");
 
     let contract = world.pm().join("contracts/a/user.json");
     fs::write(&contract, "changed").unwrap();
     assert_eq!(status(&world), "outdated");
     world.fails(&["task", "move", &world.task, "done"], 4, "GUARD_FAILED");
-    assert_eq!(status(&world), "failed");
+    assert_eq!(status(&world), "fail");
     // With the old content the newest result is outdated, so the test runs again.
     fs::write(&contract, "A").unwrap();
     world.ok(&["task", "move", &world.task, "done"]);

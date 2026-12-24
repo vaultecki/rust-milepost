@@ -40,6 +40,7 @@ pub(crate) enum ErrorCode {
     ContractUnavailable,
     Interrupted,
     TestFailed,
+    Unsupported,
 }
 
 impl ErrorCode {
@@ -51,7 +52,8 @@ impl ErrorCode {
             | Self::AlreadyExists
             | Self::WorkflowUnavailable
             | Self::ContractUnavailable
-            | Self::Interrupted => 1,
+            | Self::Interrupted
+            | Self::Unsupported => 1,
             Self::Usage | Self::InvalidArgument | Self::ActorUnknown => 2,
             Self::PmNotFound | Self::NotFound | Self::AmbiguousId => 3,
             Self::InvalidTransition | Self::GuardFailed => 4,
@@ -216,6 +218,7 @@ impl From<RunError> for CliError {
             RunError::CodeRepo(error) => error.into(),
             RunError::Store(error) => error.into(),
             RunError::Signals(_) => Self::new(ErrorCode::IoError, message, json!({})),
+            RunError::Unsupported => Self::new(ErrorCode::Unsupported, message, json!({})),
             RunError::Interrupted => Self::new(ErrorCode::Interrupted, message, json!({})),
         }
     }
@@ -306,6 +309,7 @@ pub(crate) fn warn(message: impl std::fmt::Display) {
 }
 
 /// Progress of commands that take a while. Never part of the JSON output.
+#[cfg(unix)]
 pub(crate) fn note(message: impl std::fmt::Display) {
     let _ = writeln!(io::stderr(), "{message}");
 }

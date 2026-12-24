@@ -289,9 +289,9 @@ Tasks (Kategorie), Stories und Meilensteine (Status) verwenden dieselben Bezeich
 
 ### 10.1 Ablauf
 1. Testdefinition und Contracts einmal lesen (Snapshot), `test_hash` und `contracts_hash` berechnen.
-2. Aktuellen Commit des Tasks bestimmen.
+2. Aktuellen Commit des Tasks bestimmen. **Ist kein Commit oder Branch verknüpft: Fehlermeldung, es wird kein Event geschrieben.**
 3. Repo über Alias auflösen (Pfad aus `.milepost/local.json`). Fehlt der Pfad: klare Fehlermeldung mit Hinweis, wie man ihn setzt.
-4. Sicherstellen, dass der Commit im Repo existiert. Sonst `error` mit Hinweis "Commit nicht gefunden, bitte pushen oder fetchen".
+4. Sicherstellen, dass der Commit im Repo existiert. **Ist er verknüpft, aber im Repo nicht vorhanden: `test_run`-Event mit `result: error`** und Hinweis "Commit nicht gefunden, bitte pushen oder fetchen".
 5. Contracts bereitstellen: Die Snapshot-Dateien werden **mit ihrer relativen Pfadstruktur** in ein neues temporäres Verzeichnis **außerhalb des Worktrees** kopiert (kein Überschreiben vorhandener Dateien). Der Pfad steht in der Umgebungsvariable `MILEPOST_CONTRACTS_DIR`, z. B. `$MILEPOST_CONTRACTS_DIR/contracts/feature-a/user.schema.json`.
 6. Sauberen Worktree mit **eindeutigem Namen** anlegen: `git worktree add --detach <tmp>/milepost-<uuid> <commit>`.
 7. `cmd` im Worktree ausführen (Arbeitsverzeichnis ist der Worktree), mit Timeout. Bei Überschreitung wird die gesamte Prozessgruppe beendet, Ergebnis `timeout`. Misslingt das Beenden der Prozessgruppe, wird das gemeldet.
@@ -300,7 +300,7 @@ Tasks (Kategorie), Stories und Meilensteine (Status) verwenden dieselben Bezeich
 ### 10.2 Regeln
 - Tests eines Tasks laufen **nacheinander**. Parallele Aufrufe desselben Tasks sind erlaubt, jeder Lauf hat einen eigenen Worktree, der Lauf mit dem neuesten Abschluss-`at` zählt.
 - `task move` führt fehlende oder veraltete Tests selbst aus, `task test` führt sie explizit aus.
-- **Aufräumen:** Vor jedem Testlauf läuft `git worktree prune`. Entfernt werden ausschließlich Worktrees, die git selbst als solche kennt **und** deren Name mit `milepost-` beginnt. Es werden nie pauschal Verzeichnisse gelöscht. Wird die CLI während eines Laufs beendet, wird nach bestem Bemühen aufgeräumt (Signal-Handler), Reste bereinigt der nächste Lauf.
+- **Aufräumen:** Vor jedem Testlauf läuft `git worktree prune`. Entfernt werden ausschließlich Worktrees, die git selbst als solche kennt, **deren Name genau `milepost-<uuid>` ist und** deren Sperrdatei `milepost-<uuid>.lock` daneben existiert und von keinem Prozess gehalten wird. Jeder Lauf hält seine Sperrdatei bis zum Ende, das Betriebssystem gibt sie auch nach einem Absturz frei. Parallele Läufe und eigene Worktrees wie `milepost-feature` bleiben dadurch unberührt. Es werden nie pauschal Verzeichnisse gelöscht. Wird die CLI während eines Laufs beendet, wird nach bestem Bemühen aufgeräumt (Signal-Handler), Reste bereinigt der nächste Lauf.
 - **Logs:** `.milepost/logs/<test_run-Event-ID>.log`, stdout und stderr zusammengeführt, begrenzt auf etwa 1 MiB (das Ende bleibt erhalten). Ein fehlendes oder gelöschtes Log macht **nie** ein Testergebnis ungültig.
 - `cmd` wird unter Linux und macOS über `sh -c` ausgeführt. Der frische Worktree enthält nur den Commit, Abhängigkeiten installiert `cmd` selbst, deshalb ist `timeout` pro Test überschreibbar.
 
@@ -505,6 +505,16 @@ Jede Phase muss vollständig getestet sein, bevor die nächste beginnt.
 | F3 | `repo path` | Der Pfad muss in einem git-Repo liegen |
 | F4 | Shallow Clones | `has_release` bleibt zu und nennt den Shallow Clone als mögliche Ursache, README-Eintrag in Phase 6 |
 | F5 | `from` bei Auflösungen | Ausgangszustand der Regel, die die Guards geliefert hat. Erzwungen: Zustand des neuesten Kopfes. Erzwungene Köpfe lassen sich nur mit `--force` bestätigen (8.4, 9.2) |
+| G1 | `from` beim Bestätigen | Das `from` des bestätigten Kopfes, sodass `from -> to` immer eine Regel ist (8.4, 9.2) |
+| G2 | Reste abgestürzter Läufe | Nur Worktrees `milepost-<uuid>` mit freier Sperrdatei werden entfernt (10.2) |
+| G3 | `task move` und Tests | Führt fehlende und veraltete Tests aus, wenn nur sie den Übergang verhindern. Fehlgeschlagene wiederholt nur `task test` |
+| G4 | Fehlende Commits | Kein Link am Task: Fehler ohne Event. Verknüpft, aber im Repo nicht vorhanden: `test_run` mit `error` (10.1) |
+| G5 | Hintergrundprozesse | Werden auch nach normalem Testende sofort beendet, README-Notiz in Phase 6 |
+| G6 | Umgebung der Tests | Alle Variablen außer `GIT_DIR`, `GIT_WORK_TREE` und ähnlichen |
+| G7 | `test_hash` | Ohne eigenes `timeout` fehlt der Schlüssel, Maximum 2^53 - 1 |
+| G8 | `--test` | Der letzte Doppelpunkt vor dem `=` trennt die Sekunden ab, sonst Fehler |
+| G9 | `test_status` | Werte wie `test_run.result` (`pass`, `fail`, `timeout`, `error`), dazu `missing` und `outdated` |
+| G10 | Windows | Die Crate kompiliert, Testläufe melden `UNSUPPORTED`. Windows-Tests und -CI gehören nicht zum MVP |
 
 ## 18. Offene Punkte (bewusst nach dem MVP)
 

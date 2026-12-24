@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 use rustix::io::Errno;
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 
-use super::Interrupt;
 use crate::git::REPOSITORY_VARIABLES;
 use crate::output::warn;
+use crate::runner::Interrupt;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 /// How long to wait for processes that should be gone already.

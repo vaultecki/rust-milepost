@@ -567,7 +567,7 @@ fn every_test_must_pass_and_becomes_evidence() {
     let a = add_run(&mut world, task, "a", "c1", TestResult::Pass);
     assert_eq!(
         statuses(&world, task),
-        [TestStatus::Passed, TestStatus::Missing]
+        [TestStatus::Pass, TestStatus::Missing]
     );
     assert!(world.plan(task, "done", None).is_err());
     let b = add_run(&mut world, task, "b", "c1", TestResult::Pass);
@@ -589,12 +589,12 @@ fn only_the_newest_run_counts() {
     let mut world = World::new();
     let task = in_review(&mut world);
     for (result, status) in [
-        (TestResult::Fail, TestStatus::Failed),
+        (TestResult::Fail, TestStatus::Fail),
         (TestResult::Timeout, TestStatus::Timeout),
         (TestResult::Error, TestStatus::Error),
     ] {
         add_run(&mut world, task, "a", "c1", TestResult::Pass);
-        assert_eq!(statuses(&world, task)[0], TestStatus::Passed);
+        assert_eq!(statuses(&world, task)[0], TestStatus::Pass);
         let newest = add_run(&mut world, task, "a", "c1", result);
         assert_eq!(statuses(&world, task)[0], status);
         assert_eq!(world.derived(task).tests[0].event, Some(newest));
@@ -604,7 +604,7 @@ fn only_the_newest_run_counts() {
     world.add_at(task, 1, late.clone());
     assert_eq!(statuses(&world, task)[0], TestStatus::Error);
     world.add_at(task, 9000, late);
-    assert_eq!(statuses(&world, task)[0], TestStatus::Passed);
+    assert_eq!(statuses(&world, task)[0], TestStatus::Pass);
 }
 
 #[test]
@@ -617,7 +617,7 @@ fn runs_only_count_for_their_commit() {
     add_run(&mut world, task, "a", "c2", TestResult::Fail);
     // Back to the first commit, whose result is still there.
     world.link(task, LinkKind::Commit, "c1");
-    assert_eq!(statuses(&world, task)[0], TestStatus::Passed);
+    assert_eq!(statuses(&world, task)[0], TestStatus::Pass);
 }
 
 #[test]
@@ -626,7 +626,7 @@ fn changed_definitions_and_contracts_invalidate_runs() {
     let task = in_review(&mut world);
     world.edit(task).contracts_hash = Ok(Some(format!("sha256:{}", "1".repeat(64))));
     add_run(&mut world, task, "a", "c1", TestResult::Pass);
-    assert_eq!(statuses(&world, task)[0], TestStatus::Passed);
+    assert_eq!(statuses(&world, task)[0], TestStatus::Pass);
 
     let original = world.snapshot.tasks[&task].clone();
     let changes: [fn(&mut TaskRecord); 5] = [

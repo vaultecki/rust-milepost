@@ -127,7 +127,7 @@ fn tests_pass(context: &GuardContext<'_>) -> Result<(), GuardFailureReason> {
     current_commit(context)?;
     let not_passed: Vec<_> = tests
         .iter()
-        .filter(|test| test.status != TestStatus::Passed)
+        .filter(|test| test.status != TestStatus::Pass)
         .cloned()
         .collect();
     if not_passed.is_empty() {

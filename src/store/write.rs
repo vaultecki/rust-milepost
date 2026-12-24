@@ -1,6 +1,6 @@
 //! Crash-safe file creation (section 7).
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -46,11 +46,18 @@ fn create_exclusively(path: &Path, bytes: &[u8]) -> io::Result<()> {
     result
 }
 
+#[cfg(unix)]
 fn sync_parent(path: &Path) -> io::Result<()> {
     match path.parent() {
-        Some(parent) => File::open(parent)?.sync_all(),
+        Some(parent) => fs::File::open(parent)?.sync_all(),
         None => Ok(()),
     }
+}
+
+/// Directories cannot be opened as files elsewhere.
+#[cfg(not(unix))]
+fn sync_parent(_: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 /// A complete, synced file next to its target, removed when dropped. After a

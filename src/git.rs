@@ -2,7 +2,6 @@
 
 use std::ffi::OsStr;
 use std::io;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -96,7 +95,10 @@ impl CodeRepo {
     }
 
     /// The directories of all worktrees, including the main one.
+    #[cfg(unix)]
     pub fn worktrees(&self) -> Result<Vec<PathBuf>, GitError> {
+        use std::os::unix::ffi::OsStrExt;
+
         let output = self.worktree(&["list", "--porcelain"], &[])?;
         let lines = output.stdout.split(|byte| *byte == b'\n');
         Ok(lines
