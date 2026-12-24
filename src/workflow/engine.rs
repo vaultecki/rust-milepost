@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use super::guards::{CommitGraph, GuardContext, GuardFailure, evaluate};
-use crate::model::{Id, Transition, TransitionRule, Workflow};
+use crate::model::{Guard, Id, Transition, TransitionRule, Workflow};
 use crate::projection::{Chain, Projection};
 use crate::store::Snapshot;
 
@@ -171,13 +171,19 @@ pub fn plan_move(
         (Some((_, source)), None) => source,
         _ => from,
     };
+    // The runs that `tests_pass` relied on, if there are any tests.
+    let evidence = match (rule, force) {
+        (Some((rule, _)), None) if rule.guards.contains(&Guard::TestsPass) => {
+            let runs: Vec<Id> = derived.tests.iter().filter_map(|test| test.event).collect();
+            (!runs.is_empty()).then_some(runs)
+        }
+        _ => None,
+    };
     Ok(Transition {
         from: from.to_owned(),
         to: to.to_owned(),
         prev: derived.chain.next_prev.clone(),
-        // `tests_pass` only succeeds without tests so far, and then there is
-        // no evidence to record (section 9.4).
-        evidence: None,
+        evidence,
         forced: force.is_some(),
         reason: force.map(|force| force.reason.to_owned()),
     })

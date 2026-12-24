@@ -262,6 +262,9 @@ fn invalid_tasks() {
         &tests(json!([{"id": "a", "cmd": "x", "timeout": 1.5}])),
         "/tests/0/timeout",
     );
+    // Larger numbers have no exact canonical form.
+    let huge = json!([{"id": "a", "cmd": "x", "timeout": 1u64 << 53}]);
+    assert_invalid::<Task>(&tests(huge), "/tests/0/timeout");
     assert_invalid::<Task>(
         &tests(json!([{"id": "a", "cmd": "x"}, {"id": "b", "cmd": "x"}, {"id": "a", "cmd": "y"}])),
         "/tests/2/id",

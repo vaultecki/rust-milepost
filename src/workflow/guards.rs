@@ -1,7 +1,7 @@
 use std::fmt;
 
 use crate::model::{EventKind, Guard, Id, LinkKind};
-use crate::projection::TaskProjection;
+use crate::projection::{TaskProjection, TestProjection, TestStatus};
 use crate::store::TaskRecord;
 
 /// Answers questions about the history of code repositories.
@@ -52,9 +52,9 @@ pub enum GuardFailureReason {
         error: CommitGraphError,
         shallow: bool,
     },
-    /// Section 9.4 follows in phase 5. Until then the gate stays closed.
-    #[error("test results cannot be evaluated yet")]
-    TestsNotEvaluated,
+    /// All tests of the task that have no valid passing run.
+    #[error("tests have not passed for the current commit: {}", join_tests(.0))]
+    TestsNotPassed(Vec<TestProjection>),
 }
 
 fn shallow_hint(shallow: bool) -> &'static str {
@@ -64,6 +64,14 @@ fn shallow_hint(shallow: bool) -> &'static str {
     } else {
         ""
     }
+}
+
+fn join_tests(tests: &[TestProjection]) -> String {
+    let tests: Vec<String> = tests
+        .iter()
+        .map(|test| format!("{} ({})", test.test, test.status))
+        .collect();
+    tests.join(", ")
 }
 
 fn join(ids: &[Id]) -> String {
@@ -112,10 +120,20 @@ fn current_commit<'a>(context: &GuardContext<'a>) -> Result<&'a str, GuardFailur
 }
 
 fn tests_pass(context: &GuardContext<'_>) -> Result<(), GuardFailureReason> {
-    if context.record.task.tests.is_empty() {
+    let tests = &context.derived.tests;
+    if tests.is_empty() {
+        return Ok(());
+    }
+    current_commit(context)?;
+    let not_passed: Vec<_> = tests
+        .iter()
+        .filter(|test| test.status != TestStatus::Passed)
+        .cloned()
+        .collect();
+    if not_passed.is_empty() {
         Ok(())
     } else {
-        Err(GuardFailureReason::TestsNotEvaluated)
+        Err(GuardFailureReason::TestsNotPassed(not_passed))
     }
 }
 

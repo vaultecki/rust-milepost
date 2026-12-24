@@ -1,7 +1,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::model::{ContractPathError, check_contract_path};
+use crate::model::{ContractFile, ContractPathError, check_contract_path};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ContractError {
@@ -16,6 +16,25 @@ pub enum ContractError {
     NotAFile { contract: String },
     #[error("contract '{contract}': {source}")]
     Io { contract: String, source: io::Error },
+}
+
+/// Reads all contracts of a task.
+pub fn read_contracts(
+    root: &Path,
+    contracts: &[String],
+) -> Result<Vec<ContractFile>, ContractError> {
+    let read = |contract: &String| {
+        let path = resolve_contract(root, contract)?;
+        let bytes = std::fs::read(path).map_err(|source| ContractError::Io {
+            contract: contract.clone(),
+            source,
+        })?;
+        Ok(ContractFile {
+            path: contract.clone(),
+            bytes,
+        })
+    };
+    contracts.iter().map(read).collect()
 }
 
 /// Returns the location of a contract after checking all rules of section 8.3.

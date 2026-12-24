@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::{PmRepo, StoreError, read};
-use crate::model::{Event, FileFormat, Id, Milestone, Story, Task, Workflow};
+use super::{PmRepo, StoreError, read, read_contracts};
+use crate::model::{Event, FileFormat, Id, Milestone, Story, Task, Workflow, contracts_hash};
 
 /// Everything stored in a PM repository at one point in time.
 ///
@@ -26,6 +26,10 @@ pub struct TaskRecord {
     /// Events that could not be read. Unless this is empty, nothing reliable
     /// can be derived from the remaining events.
     pub unreadable_events: Vec<PathBuf>,
+    /// Hash of the contracts as they are now, `Ok(None)` without contracts. An
+    /// unreadable contract is no problem of the repository, since a task may
+    /// refer to one that is yet to be written.
+    pub contracts_hash: Result<Option<String>, String>,
 }
 
 impl TaskRecord {
@@ -35,6 +39,7 @@ impl TaskRecord {
             task,
             events,
             unreadable_events: Vec::new(),
+            contracts_hash: Ok(None),
         }
     }
 
@@ -134,7 +139,11 @@ impl PmRepo {
                 Err(problem) => problems.push(problem),
             }
         }
+        let contracts = read_contracts(self.root(), &task.contracts);
         let mut record = TaskRecord::new(task, events);
+        record.contracts_hash = contracts
+            .map(|files| contracts_hash(&files))
+            .map_err(|error| error.to_string());
         record.unreadable_events = problems[problems_before..]
             .iter()
             .filter_map(|problem| problem.path().map(Path::to_owned))

@@ -3,6 +3,7 @@
 
 mod chain;
 mod cycles;
+mod test_status;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -13,6 +14,7 @@ use crate::model::{Event, EventKind, Final, Id, LinkKind, Workflow};
 use crate::store::{Snapshot, TaskRecord};
 
 pub use chain::{Chain, HeadMove, MissingPrev};
+pub use test_status::{TestProjection, TestStatus};
 
 /// Derived category of a state (section 9.1), and with the same terms the
 /// status of stories and milestones (section 9.5).
@@ -49,6 +51,8 @@ pub struct TaskProjection {
     pub chain: Chain,
     /// The commit of the newest commit or branch link.
     pub current_commit: Option<String>,
+    /// The state of each test of the task, in the order of the task.
+    pub tests: Vec<TestProjection>,
     /// Entries of `depends_on` that are missing or not `succeeded`.
     pub unmet_dependencies: Vec<Id>,
 }
@@ -145,6 +149,7 @@ fn project_task(record: &TaskRecord, workflow: Option<&Workflow>) -> TaskProject
         succeeded: definition.is_some_and(|(_, final_)| final_ == Some(Final::Success)),
         state,
         chain,
+        tests: test_status::project(record, current_commit.as_deref()),
         current_commit,
         unmet_dependencies: Vec::new(),
     }

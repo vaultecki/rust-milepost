@@ -17,7 +17,7 @@ use crate::model::{
     Event, FileFormat, FormatError, Id, LocalConfig, Marker, Milestone, Repos, Story, Task, parse,
 };
 
-pub use contracts::{ContractError, resolve_contract};
+pub use contracts::{ContractError, read_contracts, resolve_contract};
 pub use discover::{MARKER_FILE, PM_ENV_VAR, PmNotFound, find_pm_root};
 pub use init::InitError;
 pub use load::{Snapshot, TaskRecord};

@@ -19,6 +19,7 @@ pub(super) fn entity(snapshot: &Snapshot, projection: &Projection, id: Id) -> Op
             "conflict": derived.chain.is_conflict(),
             "current_commit": derived.current_commit,
             "unmet_dependencies": derived.unmet_dependencies,
+            "test_status": derived.tests,
         });
         return Some(merge(&record.task, derived));
     }
@@ -163,9 +164,12 @@ fn show_task(text: &mut String, record: &TaskRecord, derived: &TaskProjection) {
             format!("{id}{}\n", if unmet { " (not completed)" } else { "" })
         })
         .collect();
-    let tests = task.tests.iter();
+    let tests = task.tests.iter().zip(&derived.tests);
     let tests: String = tests
-        .map(|test| format!("{}: {}\n", line(&test.id), line(&test.cmd)))
+        .map(|(test, state)| {
+            let (id, cmd) = (line(&test.id), line(&test.cmd));
+            format!("{id} ({}): {cmd}\n", state.status)
+        })
         .collect();
     let contracts = task.contracts.iter();
     let contracts: String = contracts.map(|path| line(path) + "\n").collect();

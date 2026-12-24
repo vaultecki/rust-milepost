@@ -117,12 +117,9 @@ impl World {
         let mut event = Event::new("test", kind);
         event.at = at;
         let id = event.id;
-        let record = self.snapshot.tasks.remove(&task).unwrap();
-        let mut events = record.events;
-        events.push(event);
-        self.snapshot
-            .tasks
-            .insert(task, TaskRecord::new(record.task, events));
+        let record = self.edit(task);
+        record.events.push(event);
+        record.events.sort_by_key(Event::sort_key);
         id
     }
 
@@ -499,29 +496,166 @@ fn has_release_without_a_commit_fails() {
     );
 }
 
-/// The gate itself follows in phase 5 and must not be open until then.
-#[test]
-fn tests_pass_is_trivial_without_tests_and_closed_otherwise() {
-    let mut world = World::new();
+/// A task in `review` with the current commit c1 and the tests `a` and `b`.
+fn in_review(world: &mut World) -> Id {
     let task = world.lone_task();
     world.go(task, "in_progress").unwrap();
     world.link(task, LinkKind::Commit, "c1");
     world.go(task, "review").unwrap();
-    assert_eq!(world.plan(task, "done", None).unwrap().evidence, None);
+    for id in ["a", "b"] {
+        let test = TestDef {
+            id: id.into(),
+            cmd: "make".into(),
+            timeout: None,
+        };
+        world.edit(task).task.tests.push(test);
+    }
+    task
+}
 
-    let test = TestDef {
-        id: "a".into(),
-        cmd: "true".into(),
-        timeout: None,
+/// A run of the test as it is defined now.
+fn run(world: &World, task: Id, test: &str, commit: &str, result: TestResult) -> EventKind {
+    let record = &world.snapshot.tasks[&task];
+    let definition = record.task.tests.iter().find(|t| t.id == test).unwrap();
+    EventKind::TestRun(TestRun {
+        test: test.into(),
+        commit: commit.into(),
+        test_hash: definition.hash(),
+        contracts_hash: record.contracts_hash.clone().unwrap(),
+        result,
+        exit_code: None,
+        duration: 1,
+        message: None,
+    })
+}
+
+fn add_run(world: &mut World, task: Id, test: &str, commit: &str, result: TestResult) -> Id {
+    let kind = run(world, task, test, commit, result);
+    world.add(task, kind)
+}
+
+fn statuses(world: &World, task: Id) -> Vec<TestStatus> {
+    world
+        .derived(task)
+        .tests
+        .iter()
+        .map(|test| test.status)
+        .collect()
+}
+
+#[test]
+fn tests_pass_is_trivial_without_tests() {
+    let mut world = World::new();
+    let task = in_review(&mut world);
+    world.edit(task).task.tests.clear();
+    assert_eq!(world.plan(task, "done", None).unwrap().evidence, None);
+}
+
+#[test]
+fn every_test_must_pass_and_becomes_evidence() {
+    let mut world = World::new();
+    let task = in_review(&mut world);
+    let error = world.plan(task, "done", None).unwrap_err();
+    let missing = |test: &str| TestProjection {
+        test: test.into(),
+        status: TestStatus::Missing,
+        event: None,
     };
-    world.edit(task).task.tests.push(test);
+    let expected = GuardFailureReason::TestsNotPassed(vec![missing("a"), missing("b")]);
+    assert_eq!(failures(error), [(Guard::TestsPass, expected)]);
+
+    let a = add_run(&mut world, task, "a", "c1", TestResult::Pass);
+    assert_eq!(
+        statuses(&world, task),
+        [TestStatus::Passed, TestStatus::Missing]
+    );
+    assert!(world.plan(task, "done", None).is_err());
+    let b = add_run(&mut world, task, "b", "c1", TestResult::Pass);
+    assert_eq!(
+        world.plan(task, "done", None).unwrap().evidence,
+        Some(vec![a, b])
+    );
+
+    // Neither forced moves nor rules without the guard refer to runs.
+    assert_eq!(world.plan(task, "done", Some("x")).unwrap().evidence, None);
+    assert_eq!(
+        world.plan(task, "in_progress", None).unwrap().evidence,
+        None
+    );
+}
+
+#[test]
+fn only_the_newest_run_counts() {
+    let mut world = World::new();
+    let task = in_review(&mut world);
+    for (result, status) in [
+        (TestResult::Fail, TestStatus::Failed),
+        (TestResult::Timeout, TestStatus::Timeout),
+        (TestResult::Error, TestStatus::Error),
+    ] {
+        add_run(&mut world, task, "a", "c1", TestResult::Pass);
+        assert_eq!(statuses(&world, task)[0], TestStatus::Passed);
+        let newest = add_run(&mut world, task, "a", "c1", result);
+        assert_eq!(statuses(&world, task)[0], status);
+        assert_eq!(world.derived(task).tests[0].event, Some(newest));
+    }
+    // The end of the run decides, not the order in which events arrive.
+    let late = run(&world, task, "a", "c1", TestResult::Pass);
+    world.add_at(task, 1, late.clone());
+    assert_eq!(statuses(&world, task)[0], TestStatus::Error);
+    world.add_at(task, 9000, late);
+    assert_eq!(statuses(&world, task)[0], TestStatus::Passed);
+}
+
+#[test]
+fn runs_only_count_for_their_commit() {
+    let mut world = World::new();
+    let task = in_review(&mut world);
+    add_run(&mut world, task, "a", "c1", TestResult::Pass);
+    world.link(task, LinkKind::Commit, "c2");
+    assert_eq!(statuses(&world, task)[0], TestStatus::Missing);
+    add_run(&mut world, task, "a", "c2", TestResult::Fail);
+    // Back to the first commit, whose result is still there.
+    world.link(task, LinkKind::Commit, "c1");
+    assert_eq!(statuses(&world, task)[0], TestStatus::Passed);
+}
+
+#[test]
+fn changed_definitions_and_contracts_invalidate_runs() {
+    let mut world = World::new();
+    let task = in_review(&mut world);
+    world.edit(task).contracts_hash = Ok(Some(format!("sha256:{}", "1".repeat(64))));
+    add_run(&mut world, task, "a", "c1", TestResult::Pass);
+    assert_eq!(statuses(&world, task)[0], TestStatus::Passed);
+
+    let original = world.snapshot.tasks[&task].clone();
+    let changes: [fn(&mut TaskRecord); 5] = [
+        |record| record.task.tests[0].cmd = "make all".into(),
+        |record| record.task.tests[0].timeout = Some(60),
+        |record| record.contracts_hash = Ok(Some(format!("sha256:{}", "2".repeat(64)))),
+        |record| record.contracts_hash = Ok(None),
+        |record| record.contracts_hash = Err("gone".into()),
+    ];
+    for change in changes {
+        change(world.edit(task));
+        assert_eq!(statuses(&world, task)[0], TestStatus::Outdated);
+        *world.edit(task) = original.clone();
+    }
+}
+
+#[test]
+fn tests_without_a_commit_name_the_real_cause() {
+    let mut world = World::new();
+    let task = in_review(&mut world);
+    world
+        .edit(task)
+        .events
+        .retain(|event| !matches!(event.kind, EventKind::Link(_)));
     let error = world.plan(task, "done", None).unwrap_err();
     assert_eq!(
         failures(error),
-        [(Guard::TestsPass, GuardFailureReason::TestsNotEvaluated)]
+        [(Guard::TestsPass, GuardFailureReason::NoCommit)]
     );
-    world.force(task, "done");
-    assert_eq!(world.state(task), "done");
 }
 
 #[test]

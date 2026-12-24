@@ -75,7 +75,8 @@
           "timeout": {
             "type": "integer",
             "minimum": 1,
-            "description": "Seconds"
+            "description": "Seconds",
+            "maximum": 9007199254740991
           }
         }
       }

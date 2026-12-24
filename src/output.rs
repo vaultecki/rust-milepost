@@ -239,8 +239,10 @@ impl From<MoveError> for CliError {
 
 fn guard_failure(failure: &GuardFailure) -> Value {
     let mut value = json!({ "guard": failure.guard, "message": failure.reason.to_string() });
-    if let GuardFailureReason::UnmetDependencies(ids) = &failure.reason {
-        value["dependencies"] = json!(ids);
+    match &failure.reason {
+        GuardFailureReason::UnmetDependencies(ids) => value["dependencies"] = json!(ids),
+        GuardFailureReason::TestsNotPassed(tests) => value["tests"] = json!(tests),
+        _ => {}
     }
     value
 }
