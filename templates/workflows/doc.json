@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "type": "doc",
+  "initial": "open",
+  "states": {
+    "open": {},
+    "in_progress": {},
+    "done": { "final": "success" },
+    "cancelled": { "final": "cancelled" }
+  },
+  "transitions": [
+    { "from": "open", "to": "in_progress", "guards": ["deps_done"] },
+    { "from": "in_progress", "to": "done", "guards": ["has_commit"] },
+    { "from": "done", "to": "in_progress" },
+    { "from": "cancelled", "to": "open" },
+    { "from": "*", "to": "cancelled" }
+  ]
+}

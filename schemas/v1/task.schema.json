@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:milepost:schema:v1:task",
+  "title": "Task master data (tasks/<uuid>/task.json)",
+  "type": "object",
+  "required": [
+    "schema",
+    "id",
+    "type",
+    "story",
+    "title",
+    "repo"
+  ],
+  "properties": {
+    "schema": {
+      "description": "Version of this file format",
+      "const": 1
+    },
+    "id": {
+      "$ref": "#/$defs/id"
+    },
+    "type": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+      "description": "Name of the workflow file without .json"
+    },
+    "story": {
+      "$ref": "#/$defs/id"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1
+    },
+    "description": {
+      "type": "string",
+      "description": "Markdown"
+    },
+    "repo": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Alias from repos.json"
+    },
+    "depends_on": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/id"
+      }
+    },
+    "contracts": {
+      "description": "Paths relative to the PM repository. They must lie below contracts/ and contain no '..' and no symlinks",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "tests": {
+      "description": "Test ids must be unique within the task",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "cmd"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "cmd": {
+            "type": "string",
+            "minLength": 1
+          },
+          "timeout": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Seconds",
+            "maximum": 9007199254740991
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "id": {
+      "description": "UUIDv7, lower case, hyphenated",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    }
+  }
+}
