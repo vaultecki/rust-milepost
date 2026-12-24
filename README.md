@@ -11,7 +11,9 @@ Milepost is in early development. The specification is [DESIGN.md](DESIGN.md)
 
 ## Installation
 
-Milepost needs Rust 1.89 or later and git 2.17 or later.
+Milepost needs Rust 1.89 or later and git. It is tested with git 2.56 and with the
+git version of the CI runners, which the CI log shows. Git 2.17 and later should
+work, but that is untested.
 
 ```sh
 cargo install --path .

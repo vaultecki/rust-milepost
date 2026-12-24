@@ -9,22 +9,29 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # The minimum version from Cargo.toml. Pinned, so that new lints do not break
-  # the build unexpectedly.
-  RUSTUP_TOOLCHAIN: "1.89.0"
 
 jobs:
   check:
+    name: ${{ matrix.toolchain }} on ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
+        # The minimum version (`rust-version` in Cargo.toml) and the newest one.
+        toolchain: ["1.89.0", stable]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
-      - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --no-self-update --profile minimal --component rustfmt --component clippy
+      - name: Show versions
+        run: cargo --version && git --version
+      # The minimum version only has to build and pass the tests.
+      - if: matrix.toolchain == 'stable'
+        run: cargo fmt --check
+      - if: matrix.toolchain == 'stable'
+        run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
