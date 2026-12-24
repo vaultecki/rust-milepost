@@ -149,7 +149,7 @@ Dateiname: `tasks/<uuid>/events/<event-uuid>.json`. Gemeinsame Felder: `schema`,
   "prev": ["0193a5cf-..."],
   "evidence": ["0193a5ce-..."] }
 ```
-- `prev`: Liste der Transition-Event-IDs, auf denen dieses Event aufbaut. Erstes Event: `[]`. Normalfall: genau eine ID. **Mehrere IDs kennzeichnen ein Auflösungs-Event** für eine Verzweigung (siehe 9.2). Bei Auflösungen ist `from` rein informativ (Zustand des neuesten Kopfes).
+- `prev`: Liste der Transition-Event-IDs, auf denen dieses Event aufbaut. Erstes Event: `[]`. Normalfall: genau eine ID. **Mehrere IDs kennzeichnen ein Auflösungs-Event** für eine Verzweigung (siehe 9.2). Bei Auflösungen ist `from` der Ausgangszustand der Regel, die die Guards geliefert hat (siehe 9.2), sodass `from -> to` bei jedem nicht erzwungenen Event eine Regel im Workflow ist. Bei erzwungenen Auflösungen ist `from` der Zustand des neuesten Kopfes.
 - `evidence`: nur bei nicht erzwungenen Übergängen, deren Regel den Guard `tests_pass` hat. Enthält die IDs der `test_run`-Events, auf die sich das Gate stützt (ein Event pro Test des Tasks). `task move` setzt das Feld automatisch.
 - Erzwungene Übergänge zusätzlich: `"forced": true, "reason": "..."` (ohne `evidence`).
 
@@ -240,7 +240,7 @@ Ein Workflow pro Task-Typ unter `workflows/<typ>.json`.
   - Für die Anzeige gilt vorläufig der Kopf mit dem neuesten `(at, id)`.
   - Das Tool blockiert nichts. Das nächste `task move` übernimmt **alle aktuellen Köpfe** in `prev` und löst die Verzweigung damit auf. Eine automatische inhaltliche Konfliktlösung gibt es nicht.
 - Beispiel: Agent A schreibt `open -> in_progress`, Agent B schreibt `open -> cancelled`, beide mit `prev: []`. Nach dem Merge gibt es zwei Köpfe, `verify` meldet den Konflikt, und die nächste Transition entscheidet verbindlich.
-- Für ein **Auflösungs-Event** (mehrere `prev`) gelten die Guards der Regel, die vom Zustand des vorläufigen Kopfes zum Ziel führt, einschließlich `evidence`. Gibt es dort keine Regel, werden die übrigen Köpfe der Reihe nach geprüft (vom neuesten zum ältesten nach `(at, id)`), und die erste gefundene Regel gilt. Führt von keinem Kopf eine Regel zum Ziel, das Ziel ist aber selbst der Zustand eines Kopfes, wird dieser **bestätigt**: Es gelten die Guards der Regel, über die dieser Kopf erreicht wurde (`from -> to` seines Events), ebenfalls einschließlich `evidence`. Erst wenn auch das keine Regel ergibt, ist `--force` nötig. Eine Regel `* -> cancelled` passt immer, auch wenn ein Kopf bereits `cancelled` ist. `verify` kennt diese Sonderregel.
+- Für ein **Auflösungs-Event** (mehrere `prev`) gelten die Guards der Regel, die vom Zustand des vorläufigen Kopfes zum Ziel führt, einschließlich `evidence`. Gibt es dort keine Regel, werden die übrigen Köpfe der Reihe nach geprüft (vom neuesten zum ältesten nach `(at, id)`), und die erste gefundene Regel gilt. Führt von keinem Kopf eine Regel zum Ziel, das Ziel ist aber selbst der Zustand eines Kopfes, wird dieser **bestätigt**: Es gelten die Guards der Regel, über die dieser Kopf erreicht wurde (`from -> to` seines Events), ebenfalls einschließlich `evidence`. Erst wenn auch das keine Regel ergibt, ist `--force` nötig. Ein erzwungener Kopf lässt sich nur mit `--force` bestätigen. Das Feld `from` des Auflösungs-Events ist der Zustand des Kopfes, von dem die Regel zum Ziel führt, beim Bestätigen das `from` des bestätigten Kopfes. Dadurch lässt sich auch ein Kopf bestätigen, der selbst eine Auflösung war. Eine Regel `* -> cancelled` passt immer, auch wenn ein Kopf bereits `cancelled` ist. `verify` kennt diese Sonderregel.
 - Verweise in `prev` auf nicht existierende Events sowie Zyklen in der Kette meldet `verify` als Fehler.
 
 ### 9.3 Eingebaute Guards (feste Liste im MVP)
@@ -500,6 +500,11 @@ Jede Phase muss vollständig getestet sein, bevor die nächste beginnt.
 | E7 | `repo add`, `repo path` | Vorhandener Alias wird abgelehnt, ein Pfad wird ersetzt und absolut gespeichert |
 | E8 | Fehler- und Exit-Codes | Liste in `docs/cli.md`. Bis 1.0 dürfen Codes hinzukommen, bestehende ändern sich nicht (12.3) |
 | E9 | Vokabular | Einheitlich `todo`, `active`, `done`, `cancelled` für Tasks (`category`), Stories und Meilensteine (`status`). `state` und `"final": "success"` bleiben (9.1, 9.5) |
+| F1 | `task link --commit` | Nimmt Hashes und zusätzlich genau `HEAD`, gespeichert wird der volle Hash. Ein nicht sauberer Working Tree gibt bei `HEAD` eine Warnung |
+| F2 | `task link --branch` | Lokaler Branch oder Remote-Branch mit Namen des Remotes, kein automatischer Fetch |
+| F3 | `repo path` | Der Pfad muss in einem git-Repo liegen |
+| F4 | Shallow Clones | `has_release` bleibt zu und nennt den Shallow Clone als mögliche Ursache, README-Eintrag in Phase 6 |
+| F5 | `from` bei Auflösungen | Ausgangszustand der Regel, die die Guards geliefert hat. Erzwungen: Zustand des neuesten Kopfes. Erzwungene Köpfe lassen sich nur mit `--force` bestätigen (8.4, 9.2) |
 
 ## 18. Offene Punkte (bewusst nach dem MVP)
 

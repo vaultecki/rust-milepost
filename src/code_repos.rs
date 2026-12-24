@@ -62,4 +62,8 @@ impl CommitGraph for CodeRepos<'_> {
             })
             .map_err(|error| CommitGraphError(error.to_string()))
     }
+
+    fn is_shallow(&self, repo: &str) -> bool {
+        self.open(repo).is_ok_and(|code| code.is_shallow())
+    }
 }

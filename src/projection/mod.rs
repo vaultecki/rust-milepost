@@ -12,7 +12,7 @@ use serde::Serialize;
 use crate::model::{Event, EventKind, Final, Id, LinkKind, Workflow};
 use crate::store::{Snapshot, TaskRecord};
 
-pub use chain::{Chain, MissingPrev};
+pub use chain::{Chain, HeadMove, MissingPrev};
 
 /// Derived category of a state (section 9.1), and with the same terms the
 /// status of stories and milestones (section 9.5).

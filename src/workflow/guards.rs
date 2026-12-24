@@ -13,6 +13,11 @@ pub trait CommitGraph {
         ancestor: &str,
         descendant: &str,
     ) -> Result<bool, CommitGraphError>;
+
+    /// Whether a part of the history is known to be missing locally.
+    fn is_shallow(&self, _repo: &str) -> bool {
+        false
+    }
 }
 
 /// The repository or one of the commits is not available.
@@ -40,13 +45,25 @@ pub enum GuardFailureReason {
     NoCommit,
     #[error("no release is linked")]
     NoRelease,
-    #[error("no linked release contains the current commit {0}")]
-    CommitNotReleased(String),
-    #[error("cannot check whether a release contains the current commit: {0}")]
-    HistoryUnavailable(CommitGraphError),
+    #[error("no linked release contains the current commit {commit}{}", shallow_hint(*shallow))]
+    CommitNotReleased { commit: String, shallow: bool },
+    #[error("cannot check whether a release contains the current commit: {error}{}", shallow_hint(*shallow))]
+    HistoryUnavailable {
+        error: CommitGraphError,
+        shallow: bool,
+    },
     /// Section 9.4 follows in phase 5. Until then the gate stays closed.
     #[error("test results cannot be evaluated yet")]
     TestsNotEvaluated,
+}
+
+fn shallow_hint(shallow: bool) -> &'static str {
+    if shallow {
+        "; the repository is a shallow clone, so this may be caused by missing history \
+         (git fetch --unshallow)"
+    } else {
+        ""
+    }
 }
 
 fn join(ids: &[Id]) -> String {
@@ -117,11 +134,19 @@ fn has_release(context: &GuardContext<'_>) -> Result<(), GuardFailureReason> {
         let repo = &context.record.task.repo;
         match context.commits.is_ancestor(repo, current, &link.commit) {
             Ok(true) => return Ok(()),
-            Ok(false) if !matches!(failure, GuardFailureReason::HistoryUnavailable(_)) => {
-                failure = GuardFailureReason::CommitNotReleased(current.to_owned());
+            Ok(false) if !matches!(failure, GuardFailureReason::HistoryUnavailable { .. }) => {
+                failure = GuardFailureReason::CommitNotReleased {
+                    commit: current.to_owned(),
+                    shallow: context.commits.is_shallow(repo),
+                };
             }
             Ok(false) => {}
-            Err(error) => failure = GuardFailureReason::HistoryUnavailable(error),
+            Err(error) => {
+                failure = GuardFailureReason::HistoryUnavailable {
+                    error,
+                    shallow: context.commits.is_shallow(repo),
+                };
+            }
         }
     }
     Err(failure)

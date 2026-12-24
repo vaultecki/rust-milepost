@@ -220,8 +220,9 @@ fn unknown_references_are_refused_without_an_event() {
         ("--commit", "0123456789012345678901234567890123456789"),
         ("--commit", &tree),
         ("--commit", ""),
-        // Only hashes, no other revisions.
-        ("--commit", "HEAD"),
+        // Only hashes and HEAD, no other revisions.
+        ("--commit", "HEAD~1"),
+        ("--commit", "head"),
         ("--commit", "main"),
         ("--branch", "missing"),
         ("--branch", "v1"),
@@ -235,6 +236,42 @@ fn unknown_references_are_refused_without_an_event() {
         assert_eq!(error["details"], json!({"repo": "core", "value": value}));
     }
     assert_eq!(world.events(), 0);
+}
+
+#[test]
+fn head_is_stored_as_a_hash_and_mentions_uncommitted_changes() {
+    let world = World::new();
+    world.link_fails("--commit", "HEAD", "COMMIT_NOT_FOUND");
+    let hash = commit(&world.code());
+    let link = || {
+        let output = world
+            .command(&["task", "link", &world.task, "--commit", "HEAD"])
+            .output()
+            .unwrap();
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let event = &value["data"]["event"];
+        assert_eq!(
+            (&event["value"], &event["commit"]),
+            (&json!(hash), &json!(hash))
+        );
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(link(), "");
+    fs::write(world.code().join("new"), "x").unwrap();
+    assert!(link().contains("uncommitted changes"));
+}
+
+#[test]
+fn a_missing_branch_is_explained() {
+    let world = World::new();
+    for name in ["feature", "origin/feature"] {
+        let error = world.link_fails("--branch", name, "COMMIT_NOT_FOUND");
+        let message = error["message"].as_str().unwrap();
+        assert!(
+            message.contains("git fetch") && message.contains("'origin/feature'"),
+            "{message}"
+        );
+    }
 }
 
 #[test]
@@ -413,6 +450,32 @@ fn a_release_cannot_be_checked_without_the_repository() {
         "{error}"
     );
     world.ok(&[&released[..], &["--force", "--reason", "x"]].concat());
+}
+
+/// The release contains the commit, but the clone does not know.
+#[test]
+fn a_shallow_clone_is_named_as_a_possible_cause() {
+    let world = World::new();
+    let first = commit(&world.code());
+    commit(&world.code());
+    git(&world.code(), &["tag", "v1"]);
+    world.link("--commit", &first);
+    world.link("--release", "v1");
+    world.finish();
+    let url = format!("file://{}", world.code().display());
+    git(
+        world.dir.path(),
+        &["clone", "-q", "--depth", "1", &url, "shallow"],
+    );
+    world.ok(&["repo", "path", "core", "../shallow"]);
+    let released = ["task", "move", &world.task, "released"];
+    let error = world.fails(&released, 4, "GUARD_FAILED");
+    assert!(
+        error["message"].as_str().unwrap().contains("shallow clone"),
+        "{error}"
+    );
+    world.ok(&["repo", "path", "core", "../code"]);
+    world.ok(&released);
 }
 
 /// Values in events are data and must not be interpreted by git.

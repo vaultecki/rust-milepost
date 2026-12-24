@@ -124,7 +124,7 @@ enum TaskCommand {
 #[derive(Debug, Args)]
 #[group(required = true, multiple = false)]
 struct LinkTarget {
-    /// Full or abbreviated commit hash
+    /// Full or abbreviated commit hash, or HEAD
     #[arg(long, value_name = "HASH")]
     commit: Option<String>,
     /// Local branch, or remote-tracking branch such as origin/main

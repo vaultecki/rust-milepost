@@ -1,15 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::cycles;
-use crate::model::{Event, EventKind, Id};
+use crate::model::{Event, EventKind, Id, Transition};
 
 /// The graph that the transitions of a task form through `prev` (section 9.2).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Chain {
     /// Transitions no other transition builds on, the newest one last.
     pub heads: Vec<Id>,
-    /// `from` and `to` of each of the `heads`, in the same order.
-    pub head_moves: Vec<(String, String)>,
+    /// What each of the `heads` did, in the same order.
+    pub head_moves: Vec<HeadMove>,
     /// What the next transition has to use as its `prev`.
     pub next_prev: Vec<Id>,
     /// References to transitions that do not exist in this task.
@@ -23,6 +23,23 @@ pub struct Chain {
 pub struct MissingPrev {
     pub event: Id,
     pub prev: Id,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeadMove {
+    pub from: String,
+    pub to: String,
+    pub forced: bool,
+}
+
+impl HeadMove {
+    fn new(transition: &Transition) -> Self {
+        Self {
+            from: transition.from.clone(),
+            to: transition.to.clone(),
+            forced: transition.forced,
+        }
+    }
 }
 
 impl Chain {
@@ -41,10 +58,10 @@ impl Chain {
             .map(|((_, id), transition)| (*id, transition.prev.as_slice()))
             .collect();
         let referenced: BTreeSet<Id> = graph.values().copied().flatten().copied().collect();
-        let (heads, head_moves): (Vec<Id>, Vec<(String, String)>) = transitions
+        let (heads, head_moves): (Vec<Id>, Vec<HeadMove>) = transitions
             .iter()
             .filter(|((_, id), _)| !referenced.contains(id))
-            .map(|((_, id), transition)| (*id, (transition.from.clone(), transition.to.clone())))
+            .map(|((_, id), transition)| (*id, HeadMove::new(transition)))
             .unzip();
 
         // Only a manipulated chain has transitions but no head: all of them

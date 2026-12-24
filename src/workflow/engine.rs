@@ -114,13 +114,13 @@ pub fn plan_move(
         if resolving {
             find_resolving_rule(workflow, &derived.chain, to)
         } else {
-            find_rule(workflow, from, to)
+            find_rule(workflow, from, to).map(|rule| (rule, from.as_str()))
         }
     };
     let rule = applicable(to);
     match (rule, force) {
         (Some(_), Some(_)) => {}
-        (Some(rule), None) => {
+        (Some((rule, _)), None) => {
             let context = GuardContext {
                 record,
                 derived,
@@ -151,7 +151,7 @@ pub fn plan_move(
                         .head_moves
                         .iter()
                         .rev()
-                        .map(|(_, to)| to.clone())
+                        .map(|head| head.to.clone())
                         .collect(),
                     to,
                     allowed,
@@ -166,8 +166,13 @@ pub fn plan_move(
         }
     }
 
+    // Unless forced, `from -> to` is a rule of the workflow (section 8.4).
+    let from = match (rule, force) {
+        (Some((_, source)), None) => source,
+        _ => from,
+    };
     Ok(Transition {
-        from: from.clone(),
+        from: from.to_owned(),
         to: to.to_owned(),
         prev: derived.chain.next_prev.clone(),
         // `tests_pass` only succeeds without tests so far, and then there is
@@ -178,25 +183,28 @@ pub fn plan_move(
     })
 }
 
-/// Finds the rule for a move that resolves a fork (section 9.2). The newest
-/// head comes first in each step.
+/// Finds the rule for a move that resolves a fork, and the state it starts from
+/// (section 9.2). The newest head comes first in each step.
 fn find_resolving_rule<'a>(
     workflow: &'a Workflow,
-    chain: &Chain,
+    chain: &'a Chain,
     to: &str,
-) -> Option<&'a TransitionRule> {
+) -> Option<(&'a TransitionRule, &'a str)> {
     let heads = || chain.head_moves.iter().rev();
     // Confirming a state is a decision here, so the wildcard covers it too.
     let onwards =
         |state: &str| exact_rule(workflow, state, to).or_else(|| wildcard_rule(workflow, to));
     heads()
-        .find_map(|(_, state)| onwards(state))
+        .find_map(|head| Some((onwards(&head.to)?, head.to.as_str())))
         // Otherwise a head can be confirmed under the conditions it was
-        // reached with.
+        // reached with. A forced head was reached without any.
         .or_else(|| {
             heads()
-                .filter(|(_, state)| state == to)
-                .find_map(|(from, state)| find_rule(workflow, from, state))
+                .filter(|head| head.to == to && !head.forced)
+                .find_map(|head| {
+                    let rule = find_rule(workflow, &head.from, &head.to)?;
+                    Some((rule, head.from.as_str()))
+                })
         })
 }
 

@@ -14,12 +14,17 @@ pub enum GitError {
     NotARepository { path: PathBuf, message: String },
     #[error("commit '{0}' not found, please fetch or push it")]
     CommitNotFound(String),
-    #[error("branch '{0}' not found")]
+    #[error("branch '{0}' not found; {hint}", hint = remote_hint(.0))]
     BranchNotFound(String),
     #[error("tag '{0}' not found, or it does not point to a commit")]
     TagNotFound(String),
     #[error("git failed: {0}")]
     Failed(String),
+}
+
+fn remote_hint(branch: &str) -> String {
+    let name = branch.strip_prefix("origin/").unwrap_or(branch);
+    format!("if it only exists on the remote, run 'git fetch' and use 'origin/{name}'")
 }
 
 /// A local checkout (or bare clone) of a code repository.
@@ -43,6 +48,9 @@ impl CodeRepo {
     /// The full hash of the commit that a link refers to right now.
     pub fn resolve(&self, kind: LinkKind, value: &str) -> Result<String, GitError> {
         match kind {
+            LinkKind::Commit if value == "HEAD" => self
+                .peel(value)?
+                .ok_or_else(|| GitError::CommitNotFound(value.to_owned())),
             LinkKind::Commit => self.commit(value),
             // Remote-tracking branches have to be named with their remote.
             LinkKind::Branch => match self.reference(&format!("refs/heads/{value}"))? {
@@ -66,6 +74,19 @@ impl CodeRepo {
             Some(1) => Ok(false),
             _ => Err(GitError::Failed(error_text(&output))),
         }
+    }
+
+    /// Whether there are changes that `HEAD` does not contain. False if there is
+    /// no working tree.
+    pub fn is_dirty(&self) -> bool {
+        self.git(&["status", "--porcelain"])
+            .is_ok_and(|output| output.status.success() && !output.stdout.is_empty())
+    }
+
+    /// Whether older commits are missing.
+    pub fn is_shallow(&self) -> bool {
+        self.git(&["rev-parse", "--is-shallow-repository"])
+            .is_ok_and(|output| output.status.success() && stdout_text(&output) == "true")
     }
 
     /// Resolves a possibly abbreviated hash, but no other revision syntax.
@@ -138,6 +159,7 @@ fn git(dir: &Path, args: &[&str]) -> io::Result<Output> {
     command
         .env("LC_ALL", "C")
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .stdin(Stdio::null())
         .output()
 }

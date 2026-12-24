@@ -28,8 +28,9 @@ The actor in events is taken from `--as`, then `actor` in
 `task link` and the guard `has_release` need a local checkout, set with
 `milepost repo path <alias> <path>`. Nothing is ever fetched automatically.
 
-- `--commit` takes a hash, possibly abbreviated, but no other revision such as
-  `HEAD`. Use `$(git rev-parse HEAD)` instead.
+- `--commit` takes a hash, possibly abbreviated, or exactly `HEAD`, but no other
+  revision. The full hash is stored. With `HEAD` there is a warning if the
+  checkout has uncommitted changes.
 - `--branch` takes a local branch, or a remote-tracking branch including its
   remote, such as `origin/main`.
 - `--release` takes a tag.

@@ -290,10 +290,15 @@ impl Context {
             return Err(not_found("task", id));
         };
         let alias = &record.task.repo;
-        let commit = CodeRepos::new(&self.repo)
-            .open(alias)?
+        let code = CodeRepos::new(&self.repo).open(alias)?;
+        let commit = code
             .resolve(kind, &value)
             .map_err(|error| git_error(alias, error))?;
+        if kind == LinkKind::Commit && value == "HEAD" && code.is_dirty() {
+            warn(format_args!(
+                "repository '{alias}' has uncommitted changes, which are not part of {commit}"
+            ));
+        }
         let value = match kind {
             LinkKind::Commit => commit.clone(),
             LinkKind::Branch | LinkKind::Release => value,

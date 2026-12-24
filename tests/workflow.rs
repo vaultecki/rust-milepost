@@ -462,13 +462,16 @@ fn has_release_needs_a_release_with_the_current_commit() {
     world.link(task, LinkKind::Release, "c4");
     assert_eq!(
         failure(&world),
-        GuardFailureReason::CommitNotReleased("c5".into())
+        GuardFailureReason::CommitNotReleased {
+            commit: "c5".into(),
+            shallow: false
+        }
     );
     world.link(task, LinkKind::Release, "gone");
     world.link(task, LinkKind::Release, "c3");
     assert!(matches!(
         failure(&world),
-        GuardFailureReason::HistoryUnavailable(_)
+        GuardFailureReason::HistoryUnavailable { .. }
     ));
     world.link(task, LinkKind::Release, "c5");
     assert!(world.plan(task, "released", None).is_ok());
@@ -477,7 +480,7 @@ fn has_release_needs_a_release_with_the_current_commit() {
     world.link(task, LinkKind::Commit, "c6");
     assert!(matches!(
         failure(&world),
-        GuardFailureReason::HistoryUnavailable(_)
+        GuardFailureReason::HistoryUnavailable { .. }
     ));
     world.link(task, LinkKind::Release, "c7");
     world.go(task, "released").unwrap();
@@ -571,7 +574,7 @@ fn parallel_transitions_are_a_conflict_until_the_next_move() {
     let resolution = world.plan(task, "review", None).unwrap();
     assert_eq!(
         (resolution.from.as_str(), &resolution.prev),
-        ("cancelled", &vec![a, b])
+        ("in_progress", &vec![a, b])
     );
     let head = world.go(task, "review").unwrap();
 
@@ -641,8 +644,57 @@ fn a_head_can_be_confirmed_under_its_own_guards() {
     assert!(!confirmed.forced);
     assert_eq!(
         (confirmed.from.as_str(), confirmed.prev),
-        ("in_progress", vec![a, b])
+        ("open", vec![a, b])
     );
+}
+
+/// `from -> to` of the first resolution is a rule, so its result can be
+/// confirmed in a second fork.
+#[test]
+fn a_resolution_can_be_confirmed() {
+    let mut world = World::new();
+    let task = world.lone_task();
+    world.link(task, LinkKind::Commit, "c1");
+    let a = world.raw(task, "open", "in_progress", &[]);
+    let b = world.raw(task, "open", "cancelled", &[]);
+    // The rule comes from the older head.
+    let resolution = world.plan(task, "review", None).unwrap();
+    assert_eq!(resolution.from, "in_progress");
+    world.add(task, EventKind::Transition(resolution.clone()));
+    world.add(task, EventKind::Transition(resolution));
+    let confirmed = world.plan(task, "review", None).unwrap();
+    assert_eq!(
+        (confirmed.from.as_str(), confirmed.to.as_str()),
+        ("in_progress", "review")
+    );
+    assert!(!confirmed.prev.contains(&a) && !confirmed.prev.contains(&b));
+}
+
+#[test]
+fn a_forced_head_needs_force_to_be_confirmed() {
+    let mut world = World::new();
+    let task = world.lone_task();
+    let mut forced = transition("in_progress", "review", &[]);
+    if let EventKind::Transition(transition) = &mut forced {
+        transition.forced = true;
+        transition.reason = Some("x".into());
+    }
+    world.link(task, LinkKind::Commit, "c1");
+    world.add(task, forced.clone());
+    world.add(task, forced);
+    assert!(matches!(
+        world.plan(task, "review", None),
+        Err(MoveError::ResolutionNeedsForce { .. })
+    ));
+    // `from` is then the state of the newest head.
+    assert_eq!(
+        world.plan(task, "review", Some("x")).unwrap().from,
+        "review"
+    );
+
+    // The same state reached regularly in parallel is enough.
+    world.raw(task, "in_progress", "review", &[]);
+    assert!(world.plan(task, "review", None).is_ok());
 }
 
 /// The other head has a rule without guards for the target, which is used
