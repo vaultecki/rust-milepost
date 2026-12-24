@@ -2,6 +2,7 @@
 
 mod contracts;
 mod discover;
+mod init;
 mod load;
 mod prefix;
 mod write;
@@ -10,6 +11,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
+use serde_json::{Map, Value};
 
 use crate::model::{
     Event, FileFormat, FormatError, Id, LocalConfig, Marker, Milestone, Repos, Story, Task, parse,
@@ -17,6 +19,7 @@ use crate::model::{
 
 pub use contracts::{ContractError, resolve_contract};
 pub use discover::{MARKER_FILE, PM_ENV_VAR, PmNotFound, find_pm_root};
+pub use init::InitError;
 pub use load::{Snapshot, TaskRecord};
 pub use prefix::{PrefixError, resolve_prefix};
 
@@ -28,6 +31,9 @@ pub enum StoreError {
     Write { path: PathBuf, source: io::Error },
     #[error("{}: {source}", path.display())]
     Format { path: PathBuf, source: FormatError },
+    /// A value was refused before anything was written.
+    #[error("invalid value for {}: {source}", path.display())]
+    Rejected { path: PathBuf, source: FormatError },
     #[error("{}: {field} is '{found}', but the file's location requires '{expected}'", path.display())]
     LocationMismatch {
         path: PathBuf,
@@ -50,6 +56,7 @@ impl StoreError {
             Self::Read { path, .. }
             | Self::Write { path, .. }
             | Self::Format { path, .. }
+            | Self::Rejected { path, .. }
             | Self::LocationMismatch { path, .. }
             | Self::UnexpectedName { path }
             | Self::EventExists { path } => Some(path),
@@ -91,12 +98,18 @@ impl PmRepo {
         read_or_default(&self.local_config_path())
     }
 
-    pub fn write_repos(&self, repos: &Repos) -> Result<(), StoreError> {
-        write(&self.repos_path(), repos)
+    /// Registers a code repository. Returns false if the alias exists already.
+    pub fn add_repo(&self, alias: &str, url: &str) -> Result<bool, StoreError> {
+        if self.repos()?.repos.contains_key(alias) {
+            return Ok(false);
+        }
+        set_entry::<Repos>(&self.repos_path(), "repos", alias, url)?;
+        Ok(true)
     }
 
-    pub fn write_local_config(&self, config: &LocalConfig) -> Result<(), StoreError> {
-        write(&self.local_config_path(), config)
+    /// Sets or replaces the local checkout of a code repository.
+    pub fn set_local_path(&self, alias: &str, path: &str) -> Result<(), StoreError> {
+        set_entry::<LocalConfig>(&self.local_config_path(), "paths", alias, path)
     }
 
     pub fn write_milestone(&self, milestone: &Milestone) -> Result<(), StoreError> {
@@ -180,24 +193,69 @@ fn read_or_default<T: FileFormat + Default>(path: &Path) -> Result<T, StoreError
     }
 }
 
+/// Sets `<section>.<key>` in a file. Works on the JSON document instead of the
+/// model, so that unknown fields survive.
+fn set_entry<T: FileFormat + Default + Serialize>(
+    path: &Path,
+    section: &str,
+    key: &str,
+    value: &str,
+) -> Result<(), StoreError> {
+    // Reports a broken file before changing it.
+    let current: T = read_or_default(path)?;
+    let mut document = match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => serde_json::to_value(current),
+        Err(source) => {
+            return Err(StoreError::Read {
+                path: path.to_owned(),
+                source,
+            });
+        }
+    }
+    .map_err(|error| StoreError::Read {
+        path: path.to_owned(),
+        source: error.into(),
+    })?;
+    if let Some(document) = document.as_object_mut()
+        && let Some(entries) = document
+            .entry(section)
+            .or_insert_with(|| Value::Object(Map::new()))
+            .as_object_mut()
+    {
+        entries.insert(key.to_owned(), value.into());
+    }
+    write_bytes(path, &to_checked_bytes::<T>(path, &document)?)
+}
+
 fn write<T: FileFormat + Serialize>(path: &Path, value: &T) -> Result<(), StoreError> {
-    let bytes = to_bytes(path, value)?;
+    write_bytes(path, &to_bytes(path, value)?)
+}
+
+fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
     create_parent(path)?;
-    write::replace(path, &bytes).map_err(|source| StoreError::Write {
+    write::replace(path, bytes).map_err(|source| StoreError::Write {
         path: path.to_owned(),
         source,
     })
 }
 
-/// Serializes `value` and makes sure that it can be read back, so that no
-/// invalid file is ever written.
 fn to_bytes<T: FileFormat + Serialize>(path: &Path, value: &T) -> Result<Vec<u8>, StoreError> {
+    to_checked_bytes::<T>(path, value)
+}
+
+/// Serializes `value` and makes sure that it can be read back as `T`, so that
+/// no invalid file is ever written.
+fn to_checked_bytes<T: FileFormat>(
+    path: &Path,
+    value: &impl Serialize,
+) -> Result<Vec<u8>, StoreError> {
     let mut bytes = serde_json::to_vec_pretty(value).map_err(|error| StoreError::Write {
         path: path.to_owned(),
         source: error.into(),
     })?;
     bytes.push(b'\n');
-    parse::<T>(&bytes).map_err(|source| StoreError::Format {
+    parse::<T>(&bytes).map_err(|source| StoreError::Rejected {
         path: path.to_owned(),
         source,
     })?;

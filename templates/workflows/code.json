@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "type": "code",
+  "initial": "open",
+  "states": {
+    "open": {},
+    "in_progress": {},
+    "review": {},
+    "done": { "final": "success" },
+    "released": { "final": "success" },
+    "cancelled": { "final": "cancelled" }
+  },
+  "transitions": [
+    { "from": "open", "to": "in_progress", "guards": ["deps_done"] },
+    { "from": "in_progress", "to": "review", "guards": ["has_commit"] },
+    { "from": "review", "to": "in_progress" },
+    { "from": "review", "to": "done", "guards": ["tests_pass"] },
+    { "from": "done", "to": "released", "guards": ["has_release"] },
+    { "from": "*", "to": "cancelled" }
+  ]
+}

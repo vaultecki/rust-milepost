@@ -10,7 +10,7 @@ publish = false
 [dependencies]
 jsonschema = { version = "0.67.0", default-features = false }
 serde = { version = "1.0.230", features = ["derive"] }
-serde_json = "1.0.157"
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 thiserror = "2.0.24"
 uuid = { version = "1.30.0", features = ["v7"] }
 

@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "type": "test",
+  "initial": "open",
+  "states": {
+    "open": {},
+    "in_progress": {},
+    "done": { "final": "success" },
+    "cancelled": { "final": "cancelled" }
+  },
+  "transitions": [
+    { "from": "open", "to": "in_progress" },
+    { "from": "in_progress", "to": "done", "guards": ["has_commit"] },
+    { "from": "*", "to": "cancelled" }
+  ]
+}

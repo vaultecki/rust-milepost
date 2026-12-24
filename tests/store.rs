@@ -413,20 +413,10 @@ fn everything_written_can_be_loaded() {
         parse_json(&json!({"schema": 1, "id": STORY, "milestone": OTHER, "title": "A"})).unwrap();
     let milestone: Milestone =
         parse_json(&json!({"schema": 1, "id": OTHER, "title": "1.0"})).unwrap();
-    let mut repos = Repos::default();
-    repos
-        .repos
-        .insert("core".into(), "git@example.com:core.git".into());
-    let config = LocalConfig {
-        actor: Some("daniel".into()),
-        ..LocalConfig::default()
-    };
 
     repo.write_task(&task).unwrap();
     repo.write_story(&story).unwrap();
     repo.write_milestone(&milestone).unwrap();
-    repo.write_repos(&repos).unwrap();
-    repo.write_local_config(&config).unwrap();
     put_json(dir.path(), "workflows/code.json", &workflow_json());
     let comment =
         |text: &str| Event::new("daniel", EventKind::Comment(Comment { text: text.into() }));
@@ -442,8 +432,6 @@ fn everything_written_can_be_loaded() {
     assert_eq!(snapshot.stories[&story.id], story);
     assert_eq!(snapshot.milestones[&milestone.id], milestone);
     assert!(snapshot.workflows.contains_key("code"));
-    assert_eq!(repo.repos().unwrap(), repos);
-    assert_eq!(repo.local_config().unwrap(), config);
 }
 
 #[test]
@@ -453,9 +441,86 @@ fn invalid_values_are_never_written() {
     task.tests[0].timeout = Some(0);
     assert!(matches!(
         repo.write_task(&task),
-        Err(StoreError::Format { .. })
+        Err(StoreError::Rejected { .. })
     ));
     assert!(!dir.path().join("tasks").exists());
+}
+
+#[test]
+fn changing_configuration_keeps_unknown_fields() {
+    let (dir, repo) = pm();
+    put_json(
+        dir.path(),
+        "repos.json",
+        &json!({"schema": 1, "zeta": [1], "repos": {"web": "u1"}, "alpha": 2}),
+    );
+    assert!(repo.add_repo("core", "u2").unwrap());
+    assert!(!repo.add_repo("web", "u3").unwrap());
+    let text = fs::read_to_string(dir.path().join("repos.json")).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&text).unwrap(),
+        json!({"schema": 1, "zeta": [1], "repos": {"web": "u1", "core": "u2"}, "alpha": 2})
+    );
+    // The order stays as well, which keeps git diffs small.
+    assert!(text.find("zeta") < text.find("alpha"));
+
+    // Missing files and sections are created.
+    repo.set_local_path("core", "/src/a").unwrap();
+    repo.set_local_path("core", "/src/b").unwrap();
+    assert_eq!(
+        repo.local_config().unwrap().paths["core"],
+        Path::new("/src/b")
+    );
+    put_json(
+        dir.path(),
+        ".milepost/local.json",
+        &json!({"schema": 1, "actor": "daniel"}),
+    );
+    repo.set_local_path("core", "/src/c").unwrap();
+    let config = repo.local_config().unwrap();
+    assert_eq!(config.paths["core"], Path::new("/src/c"));
+    assert_eq!(config.actor.as_deref(), Some("daniel"));
+
+    // Broken files are reported and left alone.
+    put(dir.path(), "repos.json", "{");
+    assert!(matches!(
+        repo.add_repo("x", "y"),
+        Err(StoreError::Format { .. })
+    ));
+    assert_eq!(fs::read(dir.path().join("repos.json")).unwrap(), b"{");
+}
+
+#[test]
+fn init_creates_a_complete_repository_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = PmRepo::init(dir.path(), "demo").unwrap();
+    assert_eq!(repo.name(), "demo");
+    let snapshot = repo.load();
+    assert!(snapshot.problems.is_empty(), "{:?}", snapshot.problems);
+    let kinds: Vec<_> = snapshot.workflows.keys().collect();
+    assert_eq!(kinds, ["code", "doc", "test"]);
+    assert_eq!(
+        serde_json::to_value(&snapshot.workflows["code"]).unwrap(),
+        workflow_json()
+    );
+    let ignore = fs::read_to_string(dir.path().join(".gitignore")).unwrap();
+    assert_eq!(ignore, ".milepost/\n*.tmp\n");
+
+    let error = PmRepo::init(dir.path(), "other").unwrap_err();
+    assert!(matches!(error, InitError::AlreadyInitialized(_)), "{error}");
+    assert_eq!(PmRepo::open(dir.path()).unwrap().name(), "demo");
+}
+
+#[test]
+fn init_keeps_existing_files() {
+    let dir = tempfile::tempdir().unwrap();
+    put(dir.path(), ".gitignore", "target\n*.tmp");
+    let own = with(workflow_json(), "/transitions", json!([]));
+    put_json(dir.path(), "workflows/code.json", &own);
+    let repo = PmRepo::init(dir.path(), "demo").unwrap();
+    let ignore = fs::read_to_string(dir.path().join(".gitignore")).unwrap();
+    assert_eq!(ignore, "target\n*.tmp\n.milepost/\n");
+    assert!(repo.load().workflows["code"].transitions.is_empty());
 }
 
 #[test]
