@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use super::{Code, Forced, Report, join};
 use crate::model::{
-    Event, EventKind, Guard, Id, LinkKind, TestResult, TestRun, Transition, TransitionRule,
+    Event, EventKind, Guard, Id, Link, LinkKind, TestResult, TestRun, Transition, TransitionRule,
     Workflow,
 };
 use crate::projection::{Projection, project_before};
@@ -162,24 +162,52 @@ impl Step<'_> {
             match guard {
                 Guard::HasCommit => {
                     if commit.is_none() {
-                        let message = "has_commit: no commit or branch was linked at that time";
-                        self.error(report, Code::GuardNotMet, message);
+                        let late = self.late_link(|link| link.kind != LinkKind::Release);
+                        let what = "has_commit: no commit or branch was linked at that time";
+                        self.unmet(report, what, late);
                     }
                 }
                 // Whether a release contains the commit needs the code
                 // repository, see `repos`.
                 Guard::HasRelease => {
-                    let released = releases_before(self.record, key).next().is_some();
-                    if commit.is_none() || !released {
-                        let message =
-                            "has_release: no commit or no release was linked at that time";
-                        self.error(report, Code::GuardNotMet, message);
+                    if commit.is_none() {
+                        let late = self.late_link(|link| link.kind != LinkKind::Release);
+                        let what = "has_release: no commit or branch was linked at that time";
+                        self.unmet(report, what, late);
+                    }
+                    if releases_before(self.record, key).next().is_none() {
+                        let late = self.late_link(|link| link.kind == LinkKind::Release);
+                        let what = "has_release: no release was linked at that time";
+                        self.unmet(report, what, late);
                     }
                 }
                 Guard::DepsDone => self.check_dependencies(report),
                 Guard::TestsPass => self.check_evidence(commit, report),
             }
         }
+    }
+
+    /// An error, unless the event that fulfills the guard exists and only its
+    /// time is after the transition.
+    fn unmet(&self, report: &mut Report, what: &str, late: Option<&Event>) {
+        match late {
+            Some(late) => self.clock_skew(report, what, late),
+            None => self.error(report, Code::GuardNotMet, what),
+        }
+    }
+
+    fn clock_skew(&self, report: &mut Report, what: &str, late: &Event) {
+        let message = self.describe(&skew_message(what, self.event, late));
+        let events = [self.event.id, late.id];
+        report.task_warning(self.record.task.id, &events, Code::ClockSkew, message);
+    }
+
+    /// The first matching link after this transition.
+    fn late_link(&self, matches: impl Fn(&Link) -> bool) -> Option<&Event> {
+        links_after(self.record, self.event.sort_key())
+            .filter(|(_, link)| matches(link))
+            .map(|(event, _)| event)
+            .min_by_key(|event| event.sort_key())
     }
 
     /// Only a warning, because it compares clocks of different machines.
@@ -207,25 +235,38 @@ impl Step<'_> {
         let mut runs: Vec<&TestRun> = Vec::new();
         for id in evidence {
             let event = self.record.events.iter().find(|event| event.id == *id);
-            let run = event
-                .filter(|event| event.sort_key() < self.event.sort_key())
-                .and_then(|event| match &event.kind {
-                    EventKind::TestRun(run) => Some(run),
-                    _ => None,
-                });
-            let problem = match run {
-                None => "is no earlier test run of this task",
-                Some(run) if run.result != TestResult::Pass => "has not passed",
-                Some(run) if Some(run.commit.as_str()) != commit => {
-                    "belongs to another commit than the one linked at that time"
-                }
-                Some(run) => {
-                    runs.push(run);
-                    continue;
-                }
+            let run = event.and_then(|event| match &event.kind {
+                EventKind::TestRun(run) => Some((event, run)),
+                _ => None,
+            });
+            let invalid = |report: &mut Report, problem: &str| {
+                let message = format!("tests_pass: evidence {id} {problem}");
+                self.error(report, Code::EvidenceInvalid, message);
             };
-            let message = format!("tests_pass: evidence {id} {problem}");
-            self.error(report, Code::EvidenceInvalid, message);
+            let Some((event, run)) = run else {
+                invalid(report, "is no test run of this task");
+                continue;
+            };
+            if run.result != TestResult::Pass {
+                invalid(report, "has not passed");
+                continue;
+            }
+            if Some(run.commit.as_str()) != commit {
+                let problem = "belongs to another commit than the one linked at that time";
+                let late = self
+                    .late_link(|link| link.kind != LinkKind::Release && link.commit == run.commit);
+                let Some(late) = late else {
+                    invalid(report, problem);
+                    continue;
+                };
+                let what = format!("tests_pass: evidence {id} {problem}");
+                self.clock_skew(report, &what, late);
+            }
+            if event.sort_key() > self.event.sort_key() {
+                let what = format!("tests_pass: evidence {id} is not older than the transition");
+                self.clock_skew(report, &what, event);
+            }
+            runs.push(run);
         }
         if runs.len() == evidence.len() {
             self.check_definitions(&runs, report);
@@ -257,6 +298,29 @@ impl Step<'_> {
             self.warning(report, Code::NotFullyVerifiable, message);
         }
     }
+}
+
+pub(super) fn skew_message(what: &str, transition: &Event, late: &Event) -> String {
+    format!(
+        "{what}, but event {} proves it {} s later (clock deviation?)",
+        late.id,
+        late.at.saturating_sub(transition.at)
+    )
+}
+
+/// The links after the event with the given sort key.
+pub(super) fn links_after(
+    record: &TaskRecord,
+    key: (u64, Id),
+) -> impl Iterator<Item = (&Event, &Link)> {
+    record
+        .events
+        .iter()
+        .filter(move |event| event.sort_key() > key)
+        .filter_map(|event| match &event.kind {
+            EventKind::Link(link) => Some((event, link)),
+            _ => None,
+        })
 }
 
 /// Commits of the releases linked before the event with the given sort key.

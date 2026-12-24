@@ -70,7 +70,8 @@ pub enum Code {
     EvidenceInvalid,
     CommitMissing,
     RerunFailed,
-    // Warnings
+    // Warnings. `CommitMissing` is one too if the link is superseded.
+    ClockSkew,
     ContractMissing,
     DependencyReopened,
     DependencyNotDone,
@@ -142,7 +143,7 @@ pub fn verify(pm: &PmRepo, options: Options) -> Result<Report, RunError> {
         history::check(record, &snapshot, &projection, &mut report);
     }
     check_working_tree(pm, &mut report);
-    repos::check(pm, &snapshot, options.repos, &mut report);
+    repos::check(pm, &snapshot, &projection, options.repos, &mut report);
     if options.rerun {
         rerun(pm, &snapshot, &projection, &mut report)?;
     }
@@ -290,10 +291,17 @@ fn rerun(
             task: &record.task,
             commit,
         };
-        for (test, result) in try_tests(job, &passed, &interrupt)? {
+        for (test, result, exit_code) in try_tests(job, &passed, &interrupt)? {
             let result = TestStatus::from(result);
             if result != TestStatus::Pass {
-                let message = format!("test '{test}' had passed, but now the result is: {result}");
+                // There is none after a timeout, for example.
+                let exit_code = exit_code.map_or_else(
+                    || "no exit code".to_owned(),
+                    |exit_code| format!("exit code {exit_code}"),
+                );
+                let message = format!(
+                    "test '{test}' had passed, but now the result is: {result} ({exit_code})"
+                );
                 report.task_error(*id, &[], Code::RerunFailed, message);
             }
         }

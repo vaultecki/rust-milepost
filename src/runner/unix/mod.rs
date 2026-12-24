@@ -75,15 +75,16 @@ pub fn run_tests(
     Ok(runs)
 }
 
-/// Like [`run_tests`], but only returns the results and stores nothing.
+/// Like [`run_tests`], but only returns the results with their exit codes and
+/// stores nothing.
 pub fn try_tests(
     job: Job<'_>,
     tests: &[TestDef],
     interrupt: &Interrupt,
-) -> Result<Vec<(String, TestResult)>, RunError> {
+) -> Result<Vec<(String, TestResult, Option<i32>)>, RunError> {
     let mut results = Vec::new();
     for_each_test(job, tests, interrupt, |test, _, outcome| {
-        results.push((test.id.clone(), outcome.result));
+        results.push((test.id.clone(), outcome.result, outcome.exit_code));
         Ok(())
     })?;
     Ok(results)

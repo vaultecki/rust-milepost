@@ -427,10 +427,52 @@ fn guards_are_judged_by_the_events_of_that_time() {
     let b = world.step("in_progress", "review", &[&a]);
     let c = world.step("review", "done", &[&b]);
     world.step("done", "released", &[&c]);
-    // Both links come too late.
-    world.put_link("commit", &hash);
+    world.assert(&["GUARD_NOT_MET"; 3], &[]);
+    // A link that exists but is too late may be a matter of clocks.
+    let link = world.put_link("commit", &hash);
+    world.assert(&["GUARD_NOT_MET"], &["CLOCK_SKEW"; 2]);
     world.put_link("release", &hash);
-    world.assert(&["GUARD_NOT_MET", "GUARD_NOT_MET"], &[]);
+    world.assert_with(&["--repos"], &["COMMIT_MISSING"], &["CLOCK_SKEW"; 3]);
+    git(&world.code(), &["tag", "v1"]);
+    world.assert_with(&["--repos"], &[], &["CLOCK_SKEW"; 3]);
+    let report = world.verify(&[]);
+    assert_eq!(report["warnings"][0]["events"], json!([b, link]));
+    let message = report["warnings"][0]["message"].as_str().unwrap();
+    assert!(
+        message.ends_with("3 s later (clock deviation?)"),
+        "{message}"
+    );
+}
+
+/// A release that is late has to contain the commit nevertheless.
+#[test]
+fn late_releases_are_checked_with_the_code_repository() {
+    for (early_release, contained) in [(false, false), (true, false), (true, true)] {
+        let world = Checked::new();
+        let old = commit(&world.code());
+        let new = commit(&world.code());
+        git(&world.code(), &["tag", "v1"]);
+        world.put_link("commit", &new);
+        if early_release {
+            world.put_link("release", &old);
+        }
+        let mut prev = world.step("open", "in_progress", &[]);
+        for (from, to) in [
+            ("in_progress", "review"),
+            ("review", "done"),
+            ("done", "released"),
+        ] {
+            prev = world.step(from, to, &[&prev]);
+        }
+        world.put_link("release", if contained { &new } else { &old });
+        let late: &[&str] = if early_release { &[] } else { &["CLOCK_SKEW"] };
+        world.assert(&[], late);
+        if contained {
+            world.assert_with(&["--repos"], &[], &["CLOCK_SKEW"]);
+        } else {
+            world.assert_with(&["--repos"], &["GUARD_NOT_MET"], late);
+        }
+    }
 }
 
 #[test]
@@ -543,17 +585,42 @@ fn evidence_must_support_the_transition() {
 }
 
 #[test]
-fn evidence_from_later_does_not_count() {
+fn evidence_from_later_is_only_a_matter_of_clocks_if_it_fits() {
+    let skewed: &[&str] = &["CLOCK_SKEW", "NOT_FULLY_VERIFIABLE"];
+    let invalid: &[&str] = &["EVIDENCE_INVALID"];
+    for (commit, result, errors, warnings) in [
+        ("c1", "pass", &[][..], skewed),
+        ("c1", "fail", invalid, &[]),
+        ("c0", "pass", invalid, &[]),
+    ] {
+        let world = Checked::new();
+        world.edit_task("tests", &json!([{"id": "unit", "cmd": "true"}]));
+        let a = world.step("open", "in_progress", &[]);
+        world.put_link("commit", "c1");
+        let b = world.step("in_progress", "review", &[&a]);
+        world.event(json!({
+            "type": "transition", "from": "review", "to": "done", "prev": [b],
+            "evidence": [event_id(5)]
+        }));
+        assert_eq!(world.put_run("unit", commit, result), event_id(5));
+        world.assert(errors, warnings);
+    }
+}
+
+#[test]
+fn evidence_for_a_commit_whose_link_is_late() {
     let world = Checked::new();
     world.edit_task("tests", &json!([{"id": "unit", "cmd": "true"}]));
     let a = world.step("open", "in_progress", &[]);
     world.put_link("commit", "c1");
     let b = world.step("in_progress", "review", &[&a]);
+    let run = world.put_run("unit", "c2", "pass");
     world.event(json!({
-        "type": "transition", "from": "review", "to": "done", "prev": [b], "evidence": [event_id(5)]
+        "type": "transition", "from": "review", "to": "done", "prev": [b], "evidence": [run]
     }));
-    assert_eq!(world.put_run("unit", "c1", "pass"), event_id(5));
     world.assert(&["EVIDENCE_INVALID"], &[]);
+    world.put_link("commit", "c2");
+    world.assert(&[], &["CLOCK_SKEW", "NOT_FULLY_VERIFIABLE"]);
 }
 
 // --- git ---
@@ -608,6 +675,10 @@ fn linked_commits_and_tags_must_exist() {
     git(&world.code(), &["tag", "-d", "v1"]);
     world.put_link("commit", &"1".repeat(hash.len()));
     world.assert_with(&["--repos"], &["COMMIT_MISSING", "COMMIT_MISSING"], &[]);
+    // Only the superseded link is missing now, as after a rebase.
+    git(&world.code(), &["tag", "v1"]);
+    world.put_link("commit", &hash);
+    world.assert_with(&["--repos"], &[], &["COMMIT_MISSING"]);
     // Without the option the code repository does not matter.
     world.assert(&[], &[]);
     fs::remove_file(world.file(".milepost/local.json")).unwrap();
@@ -668,6 +739,12 @@ fn rerun_repeats_passed_tests_without_recording() {
     fs::remove_file(&flag).unwrap();
     world.assert(&[], &[]);
     world.assert_with(&["--rerun"], &["RERUN_FAILED"], &[]);
+    let report = world.verify(&["--rerun"]);
+    let message = report["errors"][0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("'unit'") && message.contains("exit code 1"),
+        "{message}"
+    );
     let events = world.ok(&["show", &world.task])["events"].clone();
     assert_eq!(events.as_array().unwrap().len(), 2);
     assert!(!git(&world.pm(), &["status", "--porcelain"]).contains("events"));

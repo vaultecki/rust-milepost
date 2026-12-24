@@ -94,11 +94,13 @@ two has `code`, `message`, `task` (or `null`) and `events` (ids, may be empty).
 | `CONFLICT` | Parallel transitions; the next `task move` resolves them |
 | `GUARD_NOT_MET` | A guard was not fulfilled at the time of the transition |
 | `EVIDENCE_INVALID` | A transition refers to test runs that do not support it |
-| `COMMIT_MISSING` | A linked commit or tag does not exist (`--repos`) |
-| `RERUN_FAILED` | A test that had passed does not pass any more (`--rerun`) |
+| `COMMIT_MISSING` | The current commit, or the commit or tag of a release, does not exist (`--repos`) |
+| `RERUN_FAILED` | A test that had passed does not pass any more (`--rerun`); the message has the exit code |
 
 | Warning | Meaning |
 |---|---|
+| `CLOCK_SKEW` | The event that fulfills a guard exists, but by its time only after the transition |
+| `COMMIT_MISSING` | The commit of a superseded link does not exist, for example after a rebase (`--repos`) |
 | `CONTRACT_MISSING` | A contract has not been written yet |
 | `DEPENDENCY_REOPENED` | A task is active although a dependency is not completed |
 | `DEPENDENCY_NOT_DONE` | According to the clocks, a dependency was not completed in time |

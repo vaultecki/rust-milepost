@@ -15,6 +15,6 @@ pub fn try_tests(
     _: Job<'_>,
     _: &[TestDef],
     _: &Interrupt,
-) -> Result<Vec<(String, TestResult)>, RunError> {
+) -> Result<Vec<(String, TestResult, Option<i32>)>, RunError> {
     Err(RunError::Unsupported)
 }
