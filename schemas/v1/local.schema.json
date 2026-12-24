@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:milepost:schema:v1:local",
+  "title": "Machine-local settings (.milepost/local.json)",
+  "type": "object",
+  "required": [
+    "schema"
+  ],
+  "properties": {
+    "schema": {
+      "description": "Version of this file format",
+      "const": 1
+    },
+    "paths": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "default_timeout": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Seconds"
+    },
+    "actor": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

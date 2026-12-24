@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:milepost:schema:v1:workflow",
+  "title": "Workflow (workflows/<type>.json)",
+  "type": "object",
+  "required": [
+    "schema",
+    "type",
+    "initial",
+    "states",
+    "transitions"
+  ],
+  "properties": {
+    "schema": {
+      "description": "Version of this file format",
+      "const": 1
+    },
+    "type": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
+    "initial": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Name of the only initial state"
+    },
+    "states": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "minLength": 1,
+        "not": {
+          "const": "*"
+        }
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "final": {
+            "enum": [
+              "success",
+              "cancelled"
+            ]
+          }
+        }
+      }
+    },
+    "transitions": {
+      "description": "Each pair of from and to may occur only once",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "from",
+          "to"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "minLength": 1,
+            "description": "State name, or * for every state"
+          },
+          "to": {
+            "type": "string",
+            "minLength": 1
+          },
+          "guards": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "deps_done",
+                "has_commit",
+                "tests_pass",
+                "has_release"
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:milepost:schema:v1:repos",
+  "title": "Repository aliases (repos.json)",
+  "type": "object",
+  "required": [
+    "schema",
+    "repos"
+  ],
+  "properties": {
+    "schema": {
+      "description": "Version of this file format",
+      "const": 1
+    },
+    "repos": {
+      "type": "object",
+      "propertyNames": {
+        "minLength": 1
+      },
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  }
+}

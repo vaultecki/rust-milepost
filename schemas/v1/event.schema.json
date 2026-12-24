@@ -1,0 +1,259 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:milepost:schema:v1:event",
+  "title": "Event (tasks/<uuid>/events/<event-uuid>.json)",
+  "type": "object",
+  "required": [
+    "schema",
+    "id",
+    "at",
+    "by",
+    "type"
+  ],
+  "properties": {
+    "schema": {
+      "description": "Version of this file format",
+      "const": 1
+    },
+    "id": {
+      "$ref": "#/$defs/id"
+    },
+    "at": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Unix seconds; not a guaranteed global order"
+    },
+    "by": {
+      "type": "string",
+      "minLength": 1
+    },
+    "type": {
+      "enum": [
+        "transition",
+        "comment",
+        "link",
+        "test_run"
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "const": "transition"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "from",
+          "to",
+          "prev"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "minLength": 1
+          },
+          "to": {
+            "type": "string",
+            "minLength": 1
+          },
+          "prev": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/id"
+            },
+            "uniqueItems": true
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/id"
+            }
+          },
+          "forced": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "if": {
+          "required": [
+            "forced"
+          ],
+          "properties": {
+            "forced": {
+              "const": true
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "reason"
+          ],
+          "properties": {
+            "evidence": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "const": "comment"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Markdown"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "const": "link"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "kind",
+          "value",
+          "commit"
+        ],
+        "properties": {
+          "kind": {
+            "enum": [
+              "commit",
+              "branch",
+              "release"
+            ]
+          },
+          "value": {
+            "type": "string",
+            "minLength": 1
+          },
+          "commit": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Full commit hash resolved when the link was created"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "const": "test_run"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "test",
+          "commit",
+          "test_hash",
+          "contracts_hash",
+          "result",
+          "duration"
+        ],
+        "properties": {
+          "test": {
+            "type": "string",
+            "minLength": 1
+          },
+          "commit": {
+            "type": "string",
+            "minLength": 1
+          },
+          "test_hash": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          },
+          "contracts_hash": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "result": {
+            "enum": [
+              "pass",
+              "fail",
+              "timeout",
+              "error"
+            ]
+          },
+          "exit_code": {
+            "type": "integer"
+          },
+          "duration": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Seconds"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "if": {
+          "required": [
+            "result"
+          ],
+          "properties": {
+            "result": {
+              "const": "error"
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "message"
+          ],
+          "properties": {
+            "exit_code": false
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "id": {
+      "description": "UUIDv7, lower case, hyphenated",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    }
+  }
+}
