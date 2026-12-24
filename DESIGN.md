@@ -322,14 +322,15 @@ Prüft das gesamte PM-Repo und **meldet nur**, es ändert und blockiert nichts. 
   - `has_commit` und `has_release` gegen die damaligen Link-Events des Tasks.
   - `tests_pass` anhand der `evidence`-Events: Sie müssen existieren, zum Task und Test gehören, `pass` sein und zum damals aktuellen Commit passen.
   - `deps_done` anhand des Zustands der Vorgänger zum Zeitpunkt `at` (bestmöglich, uhrenabhängig, nur Warnung).
+  - Ist ein Guard nur deshalb nicht erfüllt, weil das belegende Event laut `at` nach dem Übergang liegt, das Event aber existiert, ist das eine **Warnung** ("Uhrenabweichung?"), kein Fehler.
 - **Heutige Gültigkeit getrennt davon:** Weichen die in den `evidence`-Events aufgezeichneten Hashes von den heutigen Testdefinitionen oder Contracts ab, oder ist die Menge der Tests eine andere, meldet `verify` **"nicht vollständig verifizierbar"** als Warnung. Eine stillschweigende Annahme gibt es nicht. Die damalige Definition wird nicht aus der git-Historie rekonstruiert.
 - Zyklen in `depends_on`.
 - Warnung, wenn ein Task `active` ist, obwohl ein Vorgänger nicht mehr erfolgreich beendet ist (z. B. nach Reopen).
 - Referenzen (`story`, `depends_on`, `repo`, `contracts`) sind auflösbar, Contract-Pfade erfüllen die Regeln aus 8.3.
 - Warnung bei **uncommitteten Änderungen im PM-Repo**.
 - Warnung, wenn die Remote-URL eines lokalen Pfads zu keinem Remote passt, der der URL in `repos.json` entspricht (ohne Beachtung von abschließendem `.git` oder `/`).
-- Optional `--repos`: referenzierte Commits und Tags existieren im Ziel-Repo.
-- Optional `--rerun`: Tests werden erneut ausgeführt.
+- Optional `--repos`: referenzierte Commits und Tags existieren im Ziel-Repo. Fehlt der aktuelle Commit oder ein Release, ist das ein Fehler, bei überholten Links (z. B. nach einem Rebase) eine Warnung. Außerdem wird geprüft, ob bei `has_release` das Release den Commit enthielt.
+- Optional `--rerun`: Tests, die heute als bestanden gelten, werden erneut ausgeführt, außer bei abgebrochenen Tasks. Schlägt einer fehl, ist das ein Fehler, der Test und Exit-Code nennt. Es wird nichts gespeichert.
 - Nicht erreichbare Code-Repos erzeugen eine Warnung, alle PM-Funktionen bleiben nutzbar.
 
 ## 12. CLI
@@ -515,6 +516,13 @@ Jede Phase muss vollständig getestet sein, bevor die nächste beginnt.
 | G8 | `--test` | Der letzte Doppelpunkt vor dem `=` trennt die Sekunden ab, sonst Fehler |
 | G9 | `test_status` | Werte wie `test_run.result` (`pass`, `fail`, `timeout`, `error`), dazu `missing` und `outdated` |
 | G10 | Windows | Die Crate kompiliert, Testläufe melden `UNSUPPORTED`. Windows-Tests und -CI gehören nicht zum MVP |
+| H1 | Fehler und Warnungen | Was die Spezifikation nicht "Warnung" nennt, ist bei `verify` ein Fehler, auch ein Konflikt. Erzwungene Übergänge stehen in `forced`. Codes in `docs/cli.md` |
+| H2 | Nicht behebbare Befunde | `COMMIT_MISSING` ist nur für den aktuellen Commit und Releases ein Fehler, sonst eine Warnung. Liegt nur die Uhrzeit des Belegs nach dem Übergang, ist das die Warnung `CLOCK_SKEW` (11) |
+| H3 | Fehlender Contract | Warnung, ungültige Pfade und Symlinks sind Fehler |
+| H4 | `--rerun` | Alle heute bestandenen Tests außer bei abgebrochenen Tasks, ohne Events und Logs. Ein Fehlschlag ist ein Fehler mit Test und Exit-Code (11) |
+| H5 | `has_release` in `verify` | Ob das Release den Commit enthielt, wird nur mit `--repos` geprüft (11) |
+| H6 | git-Version | Die README nennt nur getestete Versionen als gesichert (CI und 2.56). Ab 2.17 sollte es funktionieren, ist aber ungetestet |
+| H7 | CI | Mindestversion (nur `cargo test`) und `stable` (fmt, clippy, test), jeweils auf Linux und macOS |
 
 ## 18. Offene Punkte (bewusst nach dem MVP)
 
