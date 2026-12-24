@@ -49,13 +49,13 @@ Tasks, stories, milestones and events have the fields of their files, see
 
 - **Task**
   - `state`: `null` if unknown (unreadable event, or missing workflow)
-  - `category`: `todo`, `active`, `success`, `cancelled`, or `null` if unknown
+  - `category`: `todo`, `active`, `done`, `cancelled`, or `null` if unknown
   - `conflict`: true if parallel transitions have to be resolved. `state` is
     provisional then.
   - `current_commit`: string or `null`
   - `unmet_dependencies`: ids from `depends_on` that are not completed
 - **Story, milestone**
-  - `status`: `open`, `in_progress`, `done`, `cancelled`
+  - `status`: `todo`, `active`, `done`, `cancelled`
 
 `chain` describes the transitions of a task: `heads` (ids), `missing_prev`
 (objects with `event` and `prev`) and `cycles` (lists of ids).
@@ -70,6 +70,8 @@ Tasks, stories, milestones and events have the fields of their files, see
 | 3 | Not found or ambiguous | `PM_NOT_FOUND`, `NOT_FOUND`, `AMBIGUOUS_ID` |
 | 4 | Move not allowed | `INVALID_TRANSITION`, `GUARD_FAILED` |
 | 5 to 7 | Reserved for `verify`, code repositories and tests | |
+
+Until version 1.0 new codes may be added, but existing ones do not change.
 
 Notable `details`:
 

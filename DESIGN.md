@@ -213,6 +213,8 @@ Ein Workflow pro Task-Typ unter `workflows/<typ>.json`.
     { "from": "review", "to": "in_progress" },
     { "from": "review", "to": "done", "guards": ["tests_pass"] },
     { "from": "done", "to": "released", "guards": ["has_release"] },
+    { "from": "done", "to": "in_progress" },
+    { "from": "cancelled", "to": "open" },
     { "from": "*", "to": "cancelled" }
   ]
 }
@@ -220,11 +222,11 @@ Ein Workflow pro Task-Typ unter `workflows/<typ>.json`.
 
 **Gültigkeit:** Ein Workflow ist ungültig bei unbekanntem Guard-Namen, doppelten Übergängen (gleiches `from` und `to`), Verweisen auf nicht definierte Zustände oder mehr als einem Initialzustand.
 
-**Abgeleitete Kategorien** (nicht gespeichert): Initialzustand → `todo`. `final: "success"` → erfolgreich beendet. `final: "cancelled"` → abgebrochen. Alle anderen → `active`.
+**Abgeleitete Kategorien** (nicht gespeichert): Initialzustand → `todo`. `final: "success"` → `done`. `final: "cancelled"` → `cancelled`. Alle anderen → `active`. Dieselben vier Bezeichnungen gelten für Stories und Meilensteine (9.5).
 
-**Endzustände dürfen ausgehende Übergänge haben**, auch zwischen `success` und `cancelled` (Reopen). Der Status wird bei jedem Aufruf neu berechnet.
+**Endzustände dürfen ausgehende Übergänge haben**, auch zwischen `success` und `cancelled` (Reopen). Die Standard-Workflows enthalten dafür `done -> in_progress` und `cancelled -> open` ohne Guards, aber keinen Weg von `released` zurück nach `in_progress`. Der Status wird bei jedem Aufruf neu berechnet.
 
-**Vorgeschlagene Typen:** `code` (wie oben), `test` (Vertrag/Tests zuerst schreiben: `open -> in_progress -> done`, Guard `has_commit`, keine Tests), `doc` (kein Test-Gate, nur `has_commit`).
+**Standard-Workflows** (von `init` angelegt): `code` (wie oben), `test` (Vertrag/Tests zuerst schreiben: `open -> in_progress -> done`, keine Tests), `doc` (gleicher Ablauf, kein Test-Gate). In `test` und `doc` steht `deps_done` auf `open -> in_progress` und `has_commit` auf `in_progress -> done`, Reopen und `* -> cancelled` wie bei `code`.
 
 **Einschränkung (dokumentieren):** Workflows werden nicht versioniert. Ändert sich ein Workflow, kann sich die Bewertung alter Events verändern. `verify` meldet das als Warnung ("damals gültig, nach heutigem Workflow nicht mehr erlaubt"), ändert aber nichts.
 
@@ -238,7 +240,7 @@ Ein Workflow pro Task-Typ unter `workflows/<typ>.json`.
   - Für die Anzeige gilt vorläufig der Kopf mit dem neuesten `(at, id)`.
   - Das Tool blockiert nichts. Das nächste `task move` übernimmt **alle aktuellen Köpfe** in `prev` und löst die Verzweigung damit auf. Eine automatische inhaltliche Konfliktlösung gibt es nicht.
 - Beispiel: Agent A schreibt `open -> in_progress`, Agent B schreibt `open -> cancelled`, beide mit `prev: []`. Nach dem Merge gibt es zwei Köpfe, `verify` meldet den Konflikt, und die nächste Transition entscheidet verbindlich.
-- Für ein **Auflösungs-Event** (mehrere `prev`) gelten die Guards der Regel, die vom Zustand des vorläufigen Kopfes zum Ziel führt, einschließlich `evidence`. Gibt es dort keine Regel, werden die übrigen Köpfe der Reihe nach geprüft (vom neuesten zum ältesten nach `(at, id)`), und die erste gefundene Regel gilt. Führt von keinem Kopf eine Regel zum Ziel, ist `--force` nötig. Eine Regel `* -> cancelled` passt immer, auch wenn ein Kopf bereits `cancelled` ist. `verify` kennt diese Sonderregel.
+- Für ein **Auflösungs-Event** (mehrere `prev`) gelten die Guards der Regel, die vom Zustand des vorläufigen Kopfes zum Ziel führt, einschließlich `evidence`. Gibt es dort keine Regel, werden die übrigen Köpfe der Reihe nach geprüft (vom neuesten zum ältesten nach `(at, id)`), und die erste gefundene Regel gilt. Führt von keinem Kopf eine Regel zum Ziel, das Ziel ist aber selbst der Zustand eines Kopfes, wird dieser **bestätigt**: Es gelten die Guards der Regel, über die dieser Kopf erreicht wurde (`from -> to` seines Events), ebenfalls einschließlich `evidence`. Erst wenn auch das keine Regel ergibt, ist `--force` nötig. Eine Regel `* -> cancelled` passt immer, auch wenn ein Kopf bereits `cancelled` ist. `verify` kennt diese Sonderregel.
 - Verweise in `prev` auf nicht existierende Events sowie Zyklen in der Kette meldet `verify` als Fehler.
 
 ### 9.3 Eingebaute Guards (feste Liste im MVP)
@@ -272,13 +274,15 @@ Daraus folgt:
 
 ### 9.5 Abgeleiteter Zustand von Story und Meilenstein
 
+Tasks (Kategorie), Stories und Meilensteine (Status) verwenden dieselben Bezeichnungen: `todo` (offen), `active` (in Arbeit), `done` (fertig), `cancelled` (abgebrochen).
+
 - **Story:**
-  - keine Tasks → offen
-  - alle Tasks abgebrochen → **abgebrochen**
+  - keine Tasks → `todo`
+  - alle Tasks `cancelled` → `cancelled`
   - Sonst zählen abgebrochene Tasks nicht mit. Für die übrigen gilt:
-    - alle `todo` → offen
-    - alle erfolgreich beendet → fertig
-    - sonst → in Arbeit
+    - alle `todo` → `todo`
+    - alle `done` → `done`
+    - sonst → `active`
 - **Meilenstein:** gleiche Logik über seine Stories (abgebrochene Stories zählen wie abgebrochene Tasks).
 
 ## 10. Testausführung
@@ -358,6 +362,7 @@ Nach dem MVP: `task history`, `workflow list`, `repo list`, `task edit`.
 - JSON ausschließlich auf **stdout**, Diagnose und Warnungen auf **stderr**.
 - Bei `--json`: keine ANSI-Farben, keine interaktiven Rückfragen.
 - Stabile **Exit-Codes** (Vorschlag, in der Implementierung festzuschreiben und zu dokumentieren): 0 Erfolg, 1 allgemeiner Fehler, 2 falsche Bedienung, 3 nicht gefunden oder mehrdeutige ID, 4 Übergang oder Guard nicht erfüllt, 5 `verify` hat Fehler gefunden, 6 Git- oder Repo-Problem, 7 Test fehlgeschlagen oder Timeout.
+- **Stabilität bis 1.0:** Fehler- und Exit-Codes dürfen hinzukommen, bestehende ändern sich nicht. Die vollständige Liste steht in `docs/cli.md`.
 - Beispielhafte Fehlercodes: `PM_NOT_FOUND`, `INVALID_TRANSITION`, `GUARD_FAILED`, `NOT_FOUND`, `AMBIGUOUS_ID`, `SCHEMA_ERROR`, `REPO_UNAVAILABLE`, `COMMIT_NOT_FOUND`, `TEST_FAILED`.
 - `milepost version --json` liefert Tool-Version und unterstützte Schema-Versionen, damit Agenten Fähigkeiten erkennen können.
 
@@ -479,13 +484,22 @@ Jede Phase muss vollständig getestet sein, bevor die nächste beginnt.
 | C1 | Platzhalter `*` | Gilt für alle Zustände außer dem Ziel selbst (Ausnahme: Auflösung), konkrete Regeln haben Vorrang |
 | C2 | Initialzustand mit `final` | Kategorie `todo`, `deps_done` prüft nur `final` |
 | C3 | Kette ohne Kopf | Das neueste Transition-Event vertritt den Kopf |
-| C4, C5 | Unklare Tasks | `deps_done` nutzt den vorläufigen Status, Tasks ohne Kategorie halten die Story auf "in Arbeit" |
+| C4, C5 | Unklare Tasks | `deps_done` nutzt den vorläufigen Status, Tasks ohne Kategorie halten die Story auf `active` |
 | C6 | `has_release` | Ein passendes Release genügt |
 | C7 | Aufbau | Eine Bibliothek, die CLI ist eine dünne Schicht darüber |
 | D1 | Standard-Workflows | `init` legt `code`, `test` und `doc` an (5, 9.1) |
 | D2 | Bestehende Dateien ändern | Direkt im JSON-Dokument, unbekannte Felder bleiben erhalten |
 | D3 | `contracts_hash` | Vor Pfad und Inhalt steht jeweils die Länge als 8 Byte (Big Endian), doppelte Pfade zählen einmal |
 | D4 | `task test` ohne Commit | Fehler, es wird kein Event geschrieben |
+| E1 | Einen Kopf bestätigen | Ist das Ziel der Zustand eines Kopfes, gelten die Guards der Regel, über die er erreicht wurde. Vorrang haben Regeln von einem Kopf zum Ziel (9.2) |
+| E2 | Reopen | `done -> in_progress` und `cancelled -> open` ohne Guards in allen Standard-Workflows, kein `released -> in_progress` (9.1) |
+| E3 | `test` und `doc` | `deps_done` auf `open -> in_progress` (9.1) |
+| E4 | `init` | Arbeitet in `--pm` oder im aktuellen Verzeichnis, ignoriert `MILEPOST_PM`, erhält vorhandene Dateien, führt kein `git init` aus, gibt außerhalb eines git-Repos einen Hinweis aus |
+| E5 | Kein Akteur | Fehler, der `--as`, `actor` in `local.json` und `git config user.name` nennt |
+| E6 | `task new` | Referenzen müssen existieren, ein fehlender Contract ist nur eine Warnung. Phase 5 ergänzt `--test <id>[:<sekunden>]=<cmd>` |
+| E7 | `repo add`, `repo path` | Vorhandener Alias wird abgelehnt, ein Pfad wird ersetzt und absolut gespeichert |
+| E8 | Fehler- und Exit-Codes | Liste in `docs/cli.md`. Bis 1.0 dürfen Codes hinzukommen, bestehende ändern sich nicht (12.3) |
+| E9 | Vokabular | Einheitlich `todo`, `active`, `done`, `cancelled` für Tasks (`category`), Stories und Meilensteine (`status`). `state` und `"final": "success"` bleiben (9.1, 9.5) |
 
 ## 18. Offene Punkte (bewusst nach dem MVP)
 

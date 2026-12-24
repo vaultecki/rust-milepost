@@ -231,7 +231,7 @@ fn regular_path_builds_a_linear_chain() {
 
     let derived = world.derived(task);
     assert_eq!(derived.state.as_deref(), Some("done"));
-    assert_eq!(derived.category, Some(Category::Success));
+    assert_eq!(derived.category, Some(Category::Done));
     assert_eq!(derived.chain.heads, [last]);
     assert!(!derived.chain.is_conflict());
     assert!(derived.chain.missing_prev.is_empty() && derived.chain.cycles.is_empty());
@@ -591,7 +591,7 @@ fn resolving_a_fork_without_any_rule_needs_force() {
         Err(MoveError::ResolutionNeedsForce {
             heads: vec!["in_progress".into(), "in_progress".into()],
             to: "done".into(),
-            allowed: vec!["cancelled".into(), "review".into()],
+            allowed: vec!["cancelled".into(), "in_progress".into(), "review".into()],
         })
     );
     let forced = world.plan(task, "done", Some("agreed")).unwrap();
@@ -617,6 +617,59 @@ fn the_provisional_head_takes_precedence() {
             GuardFailureReason::UnmetDependencies(vec![missing])
         )]
     );
+}
+
+/// Two people started the same task at the same time.
+#[test]
+fn a_head_can_be_confirmed_under_its_own_guards() {
+    let mut world = World::new();
+    let task = world.lone_task();
+    let a = world.raw(task, "open", "in_progress", &[]);
+    let b = world.raw(task, "open", "in_progress", &[]);
+    let missing = Id::generate();
+    world.edit(task).task.depends_on = vec![missing];
+    let error = world.plan(task, "in_progress", None).unwrap_err();
+    assert_eq!(
+        failures(error),
+        [(
+            Guard::DepsDone,
+            GuardFailureReason::UnmetDependencies(vec![missing])
+        )]
+    );
+    world.edit(task).task.depends_on.clear();
+    let confirmed = world.plan(task, "in_progress", None).unwrap();
+    assert!(!confirmed.forced);
+    assert_eq!(
+        (confirmed.from.as_str(), confirmed.prev),
+        ("in_progress", vec![a, b])
+    );
+}
+
+/// The other head has a rule without guards for the target, which is used
+/// although the target itself is a head that was reached with a guard.
+#[test]
+fn a_rule_from_a_head_takes_precedence_over_confirming() {
+    let mut world = World::new();
+    let task = world.lone_task();
+    let missing = Id::generate();
+    world.edit(task).task.depends_on = vec![missing];
+    world.raw(task, "in_progress", "review", &[]);
+    world.raw(task, "open", "in_progress", &[]);
+    assert!(world.plan(task, "in_progress", None).is_ok());
+}
+
+/// A head that no rule leads to (forced, or the workflow changed).
+#[test]
+fn a_head_without_a_rule_needs_force_to_be_confirmed() {
+    let mut world = World::new();
+    let task = world.lone_task();
+    world.raw(task, "open", "released", &[]);
+    world.raw(task, "open", "cancelled", &[]);
+    assert!(matches!(
+        world.plan(task, "released", None),
+        Err(MoveError::ResolutionNeedsForce { .. })
+    ));
+    assert!(world.plan(task, "released", Some("x")).is_ok());
 }
 
 #[test]
@@ -734,7 +787,7 @@ fn story_status() {
     world.finish(a);
     assert_eq!(status(&world), Category::Active);
     world.go(b, "cancelled").unwrap();
-    assert_eq!(status(&world), Category::Success);
+    assert_eq!(status(&world), Category::Done);
     // The cancelled task does not count next to an open one.
     let c = world.task(story, &[]);
     world.go(a, "cancelled").unwrap();
@@ -750,7 +803,7 @@ fn a_story_is_not_done_while_a_task_is_unreadable() {
     let (a, b) = (world.task(story, &[]), world.task(story, &[]));
     world.finish(a);
     world.finish(b);
-    assert_eq!(world.project().stories[&story], Category::Success);
+    assert_eq!(world.project().stories[&story], Category::Done);
     world.edit(b).unreadable_events.push("broken.json".into());
     assert_eq!(world.project().stories[&story], Category::Active);
 }
@@ -768,7 +821,7 @@ fn milestone_status() {
     world.finish(a);
     assert_eq!(status(&world), Category::Active);
     world.go(b, "cancelled").unwrap();
-    assert_eq!(status(&world), Category::Success);
+    assert_eq!(status(&world), Category::Done);
     world.go(a, "cancelled").unwrap();
     assert_eq!(status(&world), Category::Cancelled);
 }

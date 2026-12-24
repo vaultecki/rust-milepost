@@ -308,7 +308,7 @@ fn milestone_story_and_task_belong_together() {
     let story = cli.ok(&["story", "new", "Feature A", "--milestone", &milestone])["story"].clone();
     assert_eq!(
         (&story["milestone"], &story["status"]),
-        (&json!(milestone), &json!("open"))
+        (&json!(milestone), &json!("todo"))
     );
     let story = id(&story);
     let first = cli.task(&story, &["--type", "test"]);
@@ -462,7 +462,7 @@ fn a_task_moves_through_its_workflow() {
         (&event["from"], &event["prev"]),
         (&json!("open"), &json!([]))
     );
-    assert_eq!(story_status(), "in_progress");
+    assert_eq!(story_status(), "active");
 
     let error = cli.fails(
         &["task", "move", &task, "released"],
@@ -528,13 +528,55 @@ fn the_default_workflows_for_tests_and_documents() {
     for kind in ["test", "doc"] {
         let cli = Cli::new();
         let story = cli.story();
-        let task = cli.task(&story, &["--type", kind]);
+        let first = cli.task(&story, &["--type", kind]);
+        let task = cli.task(&story, &["--type", kind, "--depends-on", &first]);
+        let error = cli.fails(&["task", "move", &task, "in_progress"], 4, "GUARD_FAILED");
+        assert_eq!(error["details"]["failures"][0]["guard"], "deps_done");
+        cli.ok(&["task", "move", &first, "in_progress"]);
+        cli.ok(&["task", "move", &first, "done", "--force", "--reason", "x"]);
         cli.ok(&["task", "move", &task, "in_progress"]);
         cli.fails(&["task", "move", &task, "done"], 4, "GUARD_FAILED");
         cli.put_link(&task);
         let moved = cli.ok(&["task", "move", &task, "done"]);
-        assert_eq!(moved["task"]["category"], "success");
+        assert_eq!(moved["task"]["category"], "done");
     }
+}
+
+#[test]
+fn finished_and_cancelled_tasks_can_be_reopened() {
+    for kind in ["code", "test", "doc"] {
+        let cli = Cli::new();
+        let story = cli.story();
+        let task = cli.task(&story, &["--type", kind]);
+        cli.put_event(
+            &task,
+            "0193a5d0-7d4e-7b8a-9a0e-00000000000a",
+            json!({"type": "transition", "from": "review", "to": "done", "prev": []}),
+        );
+        cli.ok(&["task", "move", &task, "in_progress"]);
+        cli.ok(&["task", "move", &task, "cancelled"]);
+        let moved = cli.ok(&["task", "move", &task, "open"]);
+        assert_eq!(moved["task"]["category"], "todo", "{kind}");
+    }
+}
+
+#[test]
+fn init_mentions_a_missing_git_repository() {
+    let stderr = |dir: &Path| {
+        let output = milepost(dir).arg("init").output().unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    assert!(stderr(dir.path()).contains("git init"));
+    let dir = tempfile::tempdir().unwrap();
+    let git = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(git.success());
+    assert_eq!(stderr(dir.path()), "");
 }
 
 #[test]
@@ -619,6 +661,12 @@ fn the_actor_comes_from_option_settings_or_git() {
 
     let error = comment(&[], false);
     assert_eq!(error["error"]["code"], "ACTOR_UNKNOWN");
+    for hint in ["--as", "local.json", "git config user.name"] {
+        assert!(
+            error["error"]["message"].as_str().unwrap().contains(hint),
+            "{hint}"
+        );
+    }
     fs::write(&git_config, "[user]\n\tname = Git Name\n").unwrap();
     assert_eq!(comment(&[], true)["data"]["event"]["by"], "Git Name");
     cli.write(

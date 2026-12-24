@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::model::{Event, EventKind, Id, LinkKind, TestResult};
 use crate::output::Output;
-use crate::projection::{Category, Projection, TaskProjection};
+use crate::projection::{Projection, TaskProjection};
 use crate::store::{Snapshot, TaskRecord};
 
 /// The stored fields of a task, story or milestone, plus the derived ones.
@@ -15,7 +15,7 @@ pub(super) fn entity(snapshot: &Snapshot, projection: &Projection, id: Id) -> Op
     if let (Some(record), Some(derived)) = (snapshot.tasks.get(&id), projection.tasks.get(&id)) {
         let derived = json!({
             "state": derived.state,
-            "category": derived.category.map(category_name),
+            "category": derived.category,
             "conflict": derived.chain.is_conflict(),
             "current_commit": derived.current_commit,
             "unmet_dependencies": derived.unmet_dependencies,
@@ -23,11 +23,11 @@ pub(super) fn entity(snapshot: &Snapshot, projection: &Projection, id: Id) -> Op
         return Some(merge(&record.task, derived));
     }
     if let (Some(story), Some(status)) = (snapshot.stories.get(&id), projection.stories.get(&id)) {
-        return Some(merge(story, json!({ "status": status_name(*status) })));
+        return Some(merge(story, json!({ "status": status })));
     }
     let milestone = snapshot.milestones.get(&id)?;
     let status = projection.milestones.get(&id)?;
-    Some(merge(milestone, json!({ "status": status_name(*status) })))
+    Some(merge(milestone, json!({ "status": status })))
 }
 
 pub(super) fn entities(snapshot: &Snapshot, projection: &Projection, ids: &[Id]) -> Vec<Value> {
@@ -79,7 +79,7 @@ fn summary<'a>(
         let milestone = snapshot.milestones.get(&id)?;
         (projection.milestones.get(&id)?, &milestone.title)
     };
-    Some((status_name(*status).to_owned(), title))
+    Some((status.to_string(), title))
 }
 
 fn task_state(derived: &TaskProjection) -> String {
@@ -224,23 +224,4 @@ pub(super) fn line(text: &str) -> String {
     text.chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect()
-}
-
-fn category_name(category: Category) -> &'static str {
-    match category {
-        Category::Todo => "todo",
-        Category::Active => "active",
-        Category::Success => "success",
-        Category::Cancelled => "cancelled",
-    }
-}
-
-/// Stories and milestones use the terms of section 9.5.
-fn status_name(status: Category) -> &'static str {
-    match status {
-        Category::Todo => "open",
-        Category::Active => "in_progress",
-        Category::Success => "done",
-        Category::Cancelled => "cancelled",
-    }
 }

@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use super::guards::{CommitGraph, GuardContext, GuardFailure, evaluate};
 use crate::model::{Id, Transition, TransitionRule, Workflow};
-use crate::projection::Projection;
+use crate::projection::{Chain, Projection};
 use crate::store::Snapshot;
 
 #[derive(Debug, Clone, Copy)]
@@ -109,18 +109,15 @@ pub fn plan_move(
         });
     }
 
-    // Normally one state; when resolving a fork, those of all heads with the
-    // provisional one first (section 9.2).
     let resolving = derived.chain.is_conflict();
-    let sources: Vec<&str> = if resolving {
-        let states = derived.chain.head_states.iter();
-        states.rev().map(String::as_str).collect()
-    } else {
-        vec![from]
+    let applicable = |to: &str| {
+        if resolving {
+            find_resolving_rule(workflow, &derived.chain, to)
+        } else {
+            find_rule(workflow, from, to)
+        }
     };
-    let rule = sources
-        .iter()
-        .find_map(|source| find_rule(workflow, source, to, resolving));
+    let rule = applicable(to);
     match (rule, force) {
         (Some(_), Some(_)) => {}
         (Some(rule), None) => {
@@ -143,16 +140,19 @@ pub fn plan_move(
         (None, _) => {
             let states = workflow.states.keys();
             let allowed = states
-                .filter(|to| {
-                    let mut sources = sources.iter();
-                    sources.any(|source| find_rule(workflow, source, to, resolving).is_some())
-                })
+                .filter(|to| applicable(to).is_some())
                 .cloned()
                 .collect();
             let to = to.to_owned();
             return Err(if resolving {
                 MoveError::ResolutionNeedsForce {
-                    heads: sources.into_iter().map(str::to_owned).collect(),
+                    heads: derived
+                        .chain
+                        .head_moves
+                        .iter()
+                        .rev()
+                        .map(|(_, to)| to.clone())
+                        .collect(),
                     to,
                     allowed,
                 }
@@ -178,24 +178,40 @@ pub fn plan_move(
     })
 }
 
-/// A rule for the exact state takes precedence over a wildcard rule. The
-/// wildcard does not cover the target itself, since that would be no change,
-/// except when resolving a fork: confirming a state is a decision there.
-fn find_rule<'a>(
+/// Finds the rule for a move that resolves a fork (section 9.2). The newest
+/// head comes first in each step.
+fn find_resolving_rule<'a>(
     workflow: &'a Workflow,
-    from: &str,
+    chain: &Chain,
     to: &str,
-    resolving: bool,
 ) -> Option<&'a TransitionRule> {
-    let rule = |wanted: &str| {
-        workflow
-            .transitions
-            .iter()
-            .find(|rule| rule.from == wanted && rule.to == to)
-    };
-    rule(from).or_else(|| {
-        (resolving || from != to)
-            .then(|| rule(TransitionRule::ANY))
-            .flatten()
-    })
+    let heads = || chain.head_moves.iter().rev();
+    // Confirming a state is a decision here, so the wildcard covers it too.
+    let onwards =
+        |state: &str| exact_rule(workflow, state, to).or_else(|| wildcard_rule(workflow, to));
+    heads()
+        .find_map(|(_, state)| onwards(state))
+        // Otherwise a head can be confirmed under the conditions it was
+        // reached with.
+        .or_else(|| {
+            heads()
+                .filter(|(_, state)| state == to)
+                .find_map(|(from, state)| find_rule(workflow, from, state))
+        })
+}
+
+/// A rule for the exact state takes precedence over a wildcard rule. The
+/// wildcard does not cover the target itself, since that would be no change.
+fn find_rule<'a>(workflow: &'a Workflow, from: &str, to: &str) -> Option<&'a TransitionRule> {
+    exact_rule(workflow, from, to)
+        .or_else(|| (from != to).then(|| wildcard_rule(workflow, to)).flatten())
+}
+
+fn wildcard_rule<'a>(workflow: &'a Workflow, to: &str) -> Option<&'a TransitionRule> {
+    exact_rule(workflow, TransitionRule::ANY, to)
+}
+
+fn exact_rule<'a>(workflow: &'a Workflow, from: &str, to: &str) -> Option<&'a TransitionRule> {
+    let mut rules = workflow.transitions.iter();
+    rules.find(|rule| rule.from == from && rule.to == to)
 }

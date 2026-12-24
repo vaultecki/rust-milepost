@@ -5,20 +5,35 @@ mod chain;
 mod cycles;
 
 use std::collections::BTreeMap;
+use std::fmt;
+
+use serde::Serialize;
 
 use crate::model::{Event, EventKind, Final, Id, LinkKind, Workflow};
 use crate::store::{Snapshot, TaskRecord};
 
 pub use chain::{Chain, MissingPrev};
 
-/// Derived category of a state (section 9.1), and with the same meaning the
+/// Derived category of a state (section 9.1), and with the same terms the
 /// status of stories and milestones (section 9.5).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Category {
     Todo,
     Active,
-    Success,
+    Done,
     Cancelled,
+}
+
+impl fmt::Display for Category {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Todo => "todo",
+            Self::Active => "active",
+            Self::Done => "done",
+            Self::Cancelled => "cancelled",
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -123,7 +138,7 @@ fn project_task(record: &TaskRecord, workflow: Option<&Workflow>) -> TaskProject
     TaskProjection {
         category: definition.map(|(initial, final_)| match final_ {
             _ if initial => Category::Todo,
-            Some(Final::Success) => Category::Success,
+            Some(Final::Success) => Category::Done,
             Some(Final::Cancelled) => Category::Cancelled,
             None => Category::Active,
         }),
@@ -183,8 +198,8 @@ fn aggregate(children: &[Option<Category>]) -> Category {
     let all = |wanted| others.iter().all(|child| **child == Some(wanted));
     if all(Category::Todo) {
         Category::Todo
-    } else if all(Category::Success) {
-        Category::Success
+    } else if all(Category::Done) {
+        Category::Done
     } else {
         Category::Active
     }
@@ -201,15 +216,15 @@ mod tests {
             (vec![], Todo),
             (vec![Some(Todo), Some(Todo)], Todo),
             (vec![Some(Cancelled), Some(Cancelled)], Cancelled),
-            (vec![Some(Success), Some(Success)], Success),
-            (vec![Some(Success), Some(Cancelled)], Success),
+            (vec![Some(Done), Some(Done)], Done),
+            (vec![Some(Done), Some(Cancelled)], Done),
             (vec![Some(Active)], Active),
-            (vec![Some(Todo), Some(Success)], Active),
+            (vec![Some(Todo), Some(Done)], Active),
             (vec![Some(Todo), Some(Cancelled)], Todo),
-            (vec![Some(Todo), Some(Success), Some(Cancelled)], Active),
+            (vec![Some(Todo), Some(Done), Some(Cancelled)], Active),
             (vec![Some(Active), Some(Cancelled)], Active),
             (vec![None, Some(Cancelled)], Active),
-            (vec![Some(Success), None], Active),
+            (vec![Some(Done), None], Active),
         ] {
             assert_eq!(aggregate(&children), expected, "{children:?}");
         }

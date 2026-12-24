@@ -66,6 +66,9 @@ fn init(root: &Path) -> Result<Output, CliError> {
         .file_name()
         .map_or_else(|| "milepost".into(), |name| name.to_string_lossy());
     let repo = PmRepo::init(&root, &name)?;
+    if !git::is_work_tree(&root) {
+        warn("this directory is not in a git repository yet; run: git init");
+    }
     let path = root.display();
     Ok(Output {
         data: json!({ "path": root.to_string_lossy(), "name": repo.name() }),

@@ -66,6 +66,8 @@ fn workflow_json() -> Value {
             {"from": "review", "to": "in_progress"},
             {"from": "review", "to": "done", "guards": ["tests_pass"]},
             {"from": "done", "to": "released", "guards": ["has_release"]},
+            {"from": "done", "to": "in_progress"},
+            {"from": "cancelled", "to": "open"},
             {"from": "*", "to": "cancelled"}
         ]
     })

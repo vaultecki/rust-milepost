@@ -8,8 +8,8 @@ use crate::model::{Event, EventKind, Id};
 pub struct Chain {
     /// Transitions no other transition builds on, the newest one last.
     pub heads: Vec<Id>,
-    /// Target states of `heads`, in the same order.
-    pub head_states: Vec<String>,
+    /// `from` and `to` of each of the `heads`, in the same order.
+    pub head_moves: Vec<(String, String)>,
     /// What the next transition has to use as its `prev`.
     pub next_prev: Vec<Id>,
     /// References to transitions that do not exist in this task.
@@ -41,10 +41,10 @@ impl Chain {
             .map(|((_, id), transition)| (*id, transition.prev.as_slice()))
             .collect();
         let referenced: BTreeSet<Id> = graph.values().copied().flatten().copied().collect();
-        let (heads, head_states): (Vec<Id>, Vec<String>) = transitions
+        let (heads, head_moves): (Vec<Id>, Vec<(String, String)>) = transitions
             .iter()
             .filter(|((_, id), _)| !referenced.contains(id))
-            .map(|((_, id), transition)| (*id, transition.to.clone()))
+            .map(|((_, id), transition)| (*id, (transition.from.clone(), transition.to.clone())))
             .unzip();
 
         // Only a manipulated chain has transitions but no head: all of them
@@ -63,7 +63,7 @@ impl Chain {
         Self {
             state: newest.map(|(_, transition)| transition.to.clone()),
             heads,
-            head_states,
+            head_moves,
             next_prev,
             missing_prev: transitions
                 .iter()
