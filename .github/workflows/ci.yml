@@ -24,7 +24,8 @@ jobs:
     env:
       RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
     steps:
-      - uses: actions/checkout@v4
+      # Older versions than 6.0.3 cannot check out this repository (SHA-256 hashes).
+      - uses: actions/checkout@v7
       - name: Install Rust
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --no-self-update --profile minimal --component rustfmt --component clippy
       - name: Show versions
