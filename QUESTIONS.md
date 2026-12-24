@@ -16,6 +16,53 @@ braucht `--force`. Dasselbe gilt, wenn zwei Personen gleichzeitig
 *Vorschlag:* Ist das Ziel der Zustand eines Kopfes, gelten die Guards der Regel,
 über die dieser Kopf erreicht wurde (`from -> to` seines Events).
 
+**E2. Kein Weg zurück aus `done`.** (9.1)
+Endzustände dürfen ausgehende Übergänge haben (Reopen), die Standard-Workflows
+enthalten aber keinen. Wer einen Task wieder öffnen will, muss den Workflow
+ändern, denn auch `--force` hilft nach A4 nicht.
+*Umgesetzt:* `code` wörtlich aus 9.1, `test` und `doc` ebenso ohne Reopen.
+*Vorschlag:* In allen drei Workflows `done -> in_progress` ergänzen, dazu
+`cancelled -> open`.
+
+**E3. `test` und `doc` ohne `deps_done`.** (9.1)
+Für beide ist nur `has_commit` genannt. Damit wird `depends_on` bei diesen Typen
+nie geprüft.
+*Umgesetzt:* wörtlich, `has_commit` steht auf `in_progress -> done`. Dazu kommt
+`* -> cancelled` wie bei `code`.
+*Vorschlag:* `deps_done` auf `open -> in_progress` ergänzen.
+
+**E4. Wo und wie arbeitet `init`?** (5, 6)
+*Umgesetzt:* `init` arbeitet in `--pm` oder im aktuellen Verzeichnis und
+ignoriert `MILEPOST_PM`, damit es nicht unbemerkt woanders etwas anlegt. Name ist
+der Verzeichnisname. Vorhandene Workflow-Dateien bleiben, in `.gitignore` werden
+nur fehlende Zeilen ergänzt. `git init` wird nicht ausgeführt.
+
+**E5. Kein Akteur ermittelbar.** (8.2)
+*Umgesetzt:* Fehler `ACTOR_UNKNOWN` mit Hinweis, statt ein Event ohne
+brauchbaren Namen zu schreiben.
+
+**E6. Was prüft `task new`?** (12.2)
+*Umgesetzt:* Story, Vorgänger, Repo-Alias und Workflow müssen existieren. Ein
+noch fehlender Contract ist nur eine Warnung, weil der erste Task einer Story ihn
+oft erst anlegt. Ein `timeout` pro Test lässt sich nur in `task.json` setzen.
+
+**E7. `repo add` und `repo path`.** (12.2)
+*Umgesetzt:* `repo add` lehnt einen vorhandenen Alias ab, `repo path` ersetzt den
+bisherigen Pfad. Das Verzeichnis muss existieren und wird absolut gespeichert.
+Ob es ein git-Repo ist, wird noch nicht geprüft (Phase 4).
+
+**E8. Weitere Fehlercodes und Exit-Codes.** (12.3)
+Die Spezifikation nennt nur Beispiele. *Umgesetzt* und in `docs/cli.md`
+festgeschrieben: zusätzlich `USAGE`, `INVALID_ARGUMENT`, `ACTOR_UNKNOWN` (Exit 2),
+`IO_ERROR`, `ALREADY_INITIALIZED`, `ALREADY_EXISTS`, `WORKFLOW_UNAVAILABLE`
+(Exit 1). `PM_NOT_FOUND` hat Exit 3, `SCHEMA_ERROR` Exit 1. Da dies ein stabiler
+Vertrag ist, bitte einmal durchsehen.
+
+**E9. Ausgabe von `list` und Statusnamen.** (9.5, 12.2)
+*Umgesetzt:* `list` ohne Angabe zeigt Tasks. Stories und Meilensteine haben
+`status` mit `open`, `in_progress`, `done`, `cancelled`. Tasks haben `state` aus
+dem Workflow und `category` mit `todo`, `active`, `success`, `cancelled`.
+
 # Entschieden
 
 **Alle Punkte A bis D sind seit dem 24.12.2026 entschieden** und stehen im
