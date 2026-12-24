@@ -65,6 +65,49 @@ running tests from somebody else's PM repository. A worktree is not a sandbox,
 and tests inherit all environment variables, including secrets. Only `task test`
 and `task move` ever run tests.
 
+## Verify
+
+`verify` checks the whole PM repository. It never changes anything: neither
+files nor events, not even with `--rerun`. The exit code is 5 if there are
+errors; warnings alone do not count.
+
+- `--repos` also checks that linked commits and tags exist in the code
+  repositories, and that releases contained the commit they were used for.
+- `--rerun` runs all tests again that count as passed today, except those of
+  cancelled tasks. Their output is not kept.
+
+The report has the lists `errors`, `warnings` and `forced`. An entry of the first
+two has `code`, `message`, `task` (or `null`) and `events` (ids, may be empty).
+`forced` lists all forced transitions with `task`, `event`, `at`, `by`, `from`,
+`to` and `reason`.
+
+| Error | Meaning |
+|---|---|
+| `FILE_INVALID` | Unreadable, damaged, newer or misplaced file |
+| `WORKFLOW_STRUCTURE` | Unreachable state, dead end, or no successful final state |
+| `WORKFLOW_MISSING` | The type of a task has no valid workflow |
+| `STATE_UNDEFINED` | The workflow does not define the state of a task |
+| `REFERENCE_MISSING` | Story, milestone, dependency or repository does not exist |
+| `CONTRACT_INVALID` | A contract breaks the path rules or is a symlink |
+| `DEPENDENCY_CYCLE` | Tasks depend on each other |
+| `PREV_MISSING`, `PREV_CYCLE`, `FROM_MISMATCH` | The chain of transitions is damaged |
+| `CONFLICT` | Parallel transitions; the next `task move` resolves them |
+| `GUARD_NOT_MET` | A guard was not fulfilled at the time of the transition |
+| `EVIDENCE_INVALID` | A transition refers to test runs that do not support it |
+| `COMMIT_MISSING` | A linked commit or tag does not exist (`--repos`) |
+| `RERUN_FAILED` | A test that had passed does not pass any more (`--rerun`) |
+
+| Warning | Meaning |
+|---|---|
+| `CONTRACT_MISSING` | A contract has not been written yet |
+| `DEPENDENCY_REOPENED` | A task is active although a dependency is not completed |
+| `DEPENDENCY_NOT_DONE` | According to the clocks, a dependency was not completed in time |
+| `NOT_ALLOWED_TODAY` | Today's workflow does not have this transition |
+| `NOT_FULLY_VERIFIABLE` | Tests or contracts have changed since, or a shallow clone lacks history |
+| `UNCOMMITTED_CHANGES`, `PM_NOT_IN_GIT` | State of the PM repository |
+| `REPO_UNAVAILABLE` | A code repository cannot be opened |
+| `REMOTE_MISMATCH` | No remote of the local path has the URL from `repos.json` |
+
 ## Data
 
 | Command | `data` |
@@ -85,6 +128,7 @@ and `task move` ever run tests.
 | `show <task>` | `task`, `chain`, `events` |
 | `show <story>` | `story`, `tasks` |
 | `show <milestone>` | `milestone`, `stories` |
+| `verify` | `errors` (empty), `warnings`, `forced` |
 | `version` | `version`, `schema_versions` |
 | `--help` | `help` |
 
@@ -120,9 +164,9 @@ Each entry of `runs` has the `event` and `log`, the path of the output or
 | 2 | Wrong usage | `USAGE`, `INVALID_ARGUMENT`, `ACTOR_UNKNOWN` |
 | 3 | Not found or ambiguous | `PM_NOT_FOUND`, `NOT_FOUND`, `AMBIGUOUS_ID` |
 | 4 | Move not allowed | `INVALID_TRANSITION`, `GUARD_FAILED` |
+| 5 | `verify` has found errors | `VERIFY_FAILED` |
 | 6 | Problem with git or a code repository | `REPO_UNAVAILABLE`, `COMMIT_NOT_FOUND` |
 | 7 | A test has not passed | `TEST_FAILED` |
-| 5 | Reserved for `verify` | |
 
 Until version 1.0 new codes may be added, but existing ones do not change.
 
@@ -137,3 +181,4 @@ Notable `details`:
 | `COMMIT_NOT_FOUND` | `repo` (alias), `value` (the hash, branch or tag that was not found) |
 | `GUARD_FAILED` | `from`, `to`, `failures`: a list of `guard`, `message` for `deps_done` also `dependencies`, and for `tests_pass` also `tests` (as in `test_status`). `runs`, if tests were run |
 | `TEST_FAILED` | `id`, `runs` |
+| `VERIFY_FAILED` | the report: `errors`, `warnings`, `forced` |
