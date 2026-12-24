@@ -6,6 +6,8 @@ use std::io::{self, Write};
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::code_repos::CodeRepoError;
+use crate::git::GitError;
 use crate::model::FormatError;
 use crate::store::{ContractError, InitError, PmNotFound, PrefixError, StoreError};
 use crate::workflow::{GuardFailure, GuardFailureReason, MoveError};
@@ -32,6 +34,8 @@ pub(crate) enum ErrorCode {
     AmbiguousId,
     InvalidTransition,
     GuardFailed,
+    RepoUnavailable,
+    CommitNotFound,
 }
 
 impl ErrorCode {
@@ -45,6 +49,7 @@ impl ErrorCode {
             Self::Usage | Self::InvalidArgument | Self::ActorUnknown => 2,
             Self::PmNotFound | Self::NotFound | Self::AmbiguousId => 3,
             Self::InvalidTransition | Self::GuardFailed => 4,
+            Self::RepoUnavailable | Self::CommitNotFound => 6,
         }
     }
 }
@@ -158,6 +163,38 @@ impl From<ContractError> for CliError {
         | ContractError::Io { contract, .. }) = &error;
         let details = json!({ "contract": contract });
         Self::new(ErrorCode::InvalidArgument, error.to_string(), details)
+    }
+}
+
+impl From<CodeRepoError> for CliError {
+    fn from(error: CodeRepoError) -> Self {
+        let message = error.to_string();
+        match error {
+            CodeRepoError::Store(error) => error.into(),
+            CodeRepoError::NoPath(alias) => Self::new(
+                ErrorCode::RepoUnavailable,
+                message,
+                json!({ "repo": alias }),
+            ),
+            CodeRepoError::Git { alias, source } => {
+                let (code, details) = match source {
+                    GitError::CommitNotFound(value)
+                    | GitError::BranchNotFound(value)
+                    | GitError::TagNotFound(value) => (
+                        ErrorCode::CommitNotFound,
+                        json!({ "repo": alias, "value": value }),
+                    ),
+                    GitError::NotARepository { path, .. } => (
+                        ErrorCode::RepoUnavailable,
+                        json!({ "repo": alias, "path": path.to_string_lossy() }),
+                    ),
+                    GitError::Unavailable(_) | GitError::Failed(_) => {
+                        (ErrorCode::RepoUnavailable, json!({ "repo": alias }))
+                    }
+                };
+                Self::new(code, message, details)
+            }
+        }
     }
 }
 

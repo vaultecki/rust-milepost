@@ -3,7 +3,8 @@
 //! `DESIGN.md` is the specification; section numbers in comments refer to it.
 
 pub mod cli;
-mod git;
+pub mod code_repos;
+pub mod git;
 pub mod model;
 mod output;
 pub mod projection;

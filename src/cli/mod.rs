@@ -12,6 +12,7 @@ use clap::error::ErrorKind;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde_json::json;
 
+use crate::model::LinkKind;
 use crate::output::{CliError, ErrorCode, Output, finish};
 
 #[derive(Debug, Parser)]
@@ -104,12 +105,43 @@ enum TaskCommand {
         #[arg(long, requires = "force", value_name = "TEXT")]
         reason: Option<String>,
     },
+    /// Link a commit, branch or release of the task's code repository
+    Link {
+        /// Id or unique prefix
+        id: String,
+        #[command(flatten)]
+        target: LinkTarget,
+    },
     /// Add a comment to a task
     Comment {
         /// Id or unique prefix
         id: String,
         text: String,
     },
+}
+
+/// Exactly one of these is given.
+#[derive(Debug, Args)]
+#[group(required = true, multiple = false)]
+struct LinkTarget {
+    /// Full or abbreviated commit hash
+    #[arg(long, value_name = "HASH")]
+    commit: Option<String>,
+    /// Local branch, or remote-tracking branch such as origin/main
+    #[arg(long, value_name = "NAME")]
+    branch: Option<String>,
+    /// Tag of a release that contains the task
+    #[arg(long, value_name = "TAG")]
+    release: Option<String>,
+}
+
+impl LinkTarget {
+    fn into_parts(self) -> Option<(LinkKind, String)> {
+        let commit = self.commit.map(|value| (LinkKind::Commit, value));
+        let branch = self.branch.map(|value| (LinkKind::Branch, value));
+        let release = self.release.map(|value| (LinkKind::Release, value));
+        commit.or(branch).or(release)
+    }
 }
 
 #[derive(Debug, Args)]

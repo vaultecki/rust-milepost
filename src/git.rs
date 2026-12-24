@@ -1,29 +1,152 @@
 //! The only place that calls the git command line (section 13).
 
-use std::path::Path;
-use std::process::{Command, Stdio};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use crate::model::LinkKind;
+
+#[derive(Debug, thiserror::Error)]
+pub enum GitError {
+    #[error("cannot run git: {0}")]
+    Unavailable(#[from] io::Error),
+    #[error("{} is not a usable git repository: {message}", path.display())]
+    NotARepository { path: PathBuf, message: String },
+    #[error("commit '{0}' not found, please fetch or push it")]
+    CommitNotFound(String),
+    #[error("branch '{0}' not found")]
+    BranchNotFound(String),
+    #[error("tag '{0}' not found, or it does not point to a commit")]
+    TagNotFound(String),
+    #[error("git failed: {0}")]
+    Failed(String),
+}
+
+/// A local checkout (or bare clone) of a code repository.
+#[derive(Debug)]
+pub struct CodeRepo {
+    path: PathBuf,
+}
+
+impl CodeRepo {
+    pub fn open(path: impl Into<PathBuf>) -> Result<Self, GitError> {
+        let path = path.into();
+        let output = git(&path, &["rev-parse", "--git-dir"])?;
+        if output.status.success() {
+            Ok(Self { path })
+        } else {
+            let message = error_text(&output);
+            Err(GitError::NotARepository { path, message })
+        }
+    }
+
+    /// The full hash of the commit that a link refers to right now.
+    pub fn resolve(&self, kind: LinkKind, value: &str) -> Result<String, GitError> {
+        match kind {
+            LinkKind::Commit => self.commit(value),
+            // Remote-tracking branches have to be named with their remote.
+            LinkKind::Branch => match self.reference(&format!("refs/heads/{value}"))? {
+                Some(commit) => Ok(commit),
+                None => self
+                    .reference(&format!("refs/remotes/{value}"))?
+                    .ok_or_else(|| GitError::BranchNotFound(value.to_owned())),
+            },
+            LinkKind::Release => self
+                .reference(&format!("refs/tags/{value}"))?
+                .ok_or_else(|| GitError::TagNotFound(value.to_owned())),
+        }
+    }
+
+    /// Whether `descendant` contains `ancestor`. A commit contains itself.
+    pub fn is_ancestor(&self, ancestor: &str, descendant: &str) -> Result<bool, GitError> {
+        let (ancestor, descendant) = (self.commit(ancestor)?, self.commit(descendant)?);
+        let output = self.git(&["merge-base", "--is-ancestor", &ancestor, &descendant])?;
+        match output.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(GitError::Failed(error_text(&output))),
+        }
+    }
+
+    /// Resolves a possibly abbreviated hash, but no other revision syntax.
+    fn commit(&self, hash: &str) -> Result<String, GitError> {
+        let not_found = || GitError::CommitNotFound(hash.to_owned());
+        if hash.is_empty() || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(not_found());
+        }
+        self.peel(hash)?
+            // A branch or tag may look like an abbreviated hash.
+            .filter(|full| full.starts_with(&hash.to_ascii_lowercase()))
+            .ok_or_else(not_found)
+    }
+
+    /// Resolves a full reference name literally, so that `main~1` or a tag with
+    /// the name of a branch cannot be mistaken for the branch.
+    fn reference(&self, name: &str) -> Result<Option<String>, GitError> {
+        let output = self.git(&["show-ref", "--verify", "--hash", name])?;
+        if !output.status.success() {
+            return Ok(None);
+        }
+        self.peel(&stdout_text(&output))
+    }
+
+    /// Follows an annotated tag to its commit.
+    fn peel(&self, object: &str) -> Result<Option<String>, GitError> {
+        let revision = format!("{object}^{{commit}}");
+        let output = self.git(&["rev-parse", "--verify", "--quiet", &revision])?;
+        Ok(output.status.success().then(|| stdout_text(&output)))
+    }
+
+    fn git(&self, args: &[&str]) -> io::Result<Output> {
+        git(&self.path, args)
+    }
+}
 
 /// Whether `dir` belongs to the working tree of a git repository.
 pub(crate) fn is_work_tree(dir: &Path) -> bool {
-    run(dir, &["rev-parse", "--is-inside-work-tree"]).is_some_and(|answer| answer == "true")
+    git(dir, &["rev-parse", "--is-inside-work-tree"])
+        .is_ok_and(|output| output.status.success() && stdout_text(&output) == "true")
 }
 
 /// `git config user.name` as seen from `dir`. `None` if it is not set or git is
 /// not available.
 pub(crate) fn user_name(dir: &Path) -> Option<String> {
-    run(dir, &["config", "user.name"]).filter(|name| !name.is_empty())
+    let output = git(dir, &["config", "user.name"]).ok()?;
+    let name = stdout_text(&output);
+    (output.status.success() && !name.is_empty()).then_some(name)
 }
 
-/// The trimmed output, or `None` if git fails or is not available.
-fn run(dir: &Path, args: &[&str]) -> Option<String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
+/// Variables that git sets for hooks and aliases. They take precedence over the
+/// directory and would redirect every call to another repository.
+const REPOSITORY_VARIABLES: [&str; 8] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+    "GIT_PREFIX",
+];
+
+fn git(dir: &Path, args: &[&str]) -> io::Result<Output> {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(dir).args(args);
+    for variable in REPOSITORY_VARIABLES {
+        command.env_remove(variable);
+    }
+    command
+        .env("LC_ALL", "C")
+        .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
         .output()
-        .ok()?;
-    let text = String::from_utf8(output.stdout).ok()?;
-    output.status.success().then(|| text.trim().to_owned())
+}
+
+fn stdout_text(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+fn error_text(output: &Output) -> String {
+    let text = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    text.trim_start_matches("fatal: ").to_owned()
 }

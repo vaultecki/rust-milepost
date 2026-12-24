@@ -23,6 +23,20 @@ directory and its parents. `init` uses only `--pm` or the current directory.
 The actor in events is taken from `--as`, then `actor` in
 `.milepost/local.json`, then `git config user.name`.
 
+## Code repositories
+
+`task link` and the guard `has_release` need a local checkout, set with
+`milepost repo path <alias> <path>`. Nothing is ever fetched automatically.
+
+- `--commit` takes a hash, possibly abbreviated, but no other revision such as
+  `HEAD`. Use `$(git rev-parse HEAD)` instead.
+- `--branch` takes a local branch, or a remote-tracking branch including its
+  remote, such as `origin/main`.
+- `--release` takes a tag.
+
+The event keeps the commit the branch or tag points to at that moment. If the
+branch moves on, link it again.
+
 ## Data
 
 | Command | `data` |
@@ -34,6 +48,7 @@ The actor in events is taken from `--as`, then `actor` in
 | `story new` | `story` |
 | `task new` | `task` |
 | `task move` | `task` (after the move), `event` |
+| `task link` | `task` (with the new link), `event` |
 | `task comment` | `event` |
 | `list tasks`, `list` | `tasks` |
 | `list stories` | `stories` |
@@ -69,7 +84,8 @@ Tasks, stories, milestones and events have the fields of their files, see
 | 2 | Wrong usage | `USAGE`, `INVALID_ARGUMENT`, `ACTOR_UNKNOWN` |
 | 3 | Not found or ambiguous | `PM_NOT_FOUND`, `NOT_FOUND`, `AMBIGUOUS_ID` |
 | 4 | Move not allowed | `INVALID_TRANSITION`, `GUARD_FAILED` |
-| 5 to 7 | Reserved for `verify`, code repositories and tests | |
+| 6 | Problem with git or a code repository | `REPO_UNAVAILABLE`, `COMMIT_NOT_FOUND` |
+| 5, 7 | Reserved for `verify` and tests | |
 
 Until version 1.0 new codes may be added, but existing ones do not change.
 
@@ -80,4 +96,6 @@ Notable `details`:
 | `SCHEMA_ERROR`, `INVALID_ARGUMENT` | where applicable `path` (or `paths`) and `violations`, a list of `field` (JSON pointer) and `message` |
 | `AMBIGUOUS_ID` | `id`, `matches` |
 | `INVALID_TRANSITION` | `to`, `allowed`, and `from`, or `heads` when resolving parallel transitions |
+| `REPO_UNAVAILABLE` | `repo` (alias), and `path` if one is set but unusable |
+| `COMMIT_NOT_FOUND` | `repo` (alias), `value` (the hash, branch or tag that was not found) |
 | `GUARD_FAILED` | `from`, `to`, `failures`: a list of `guard`, `message` and for `deps_done` also `dependencies` |

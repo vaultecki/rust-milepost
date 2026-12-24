@@ -5,18 +5,20 @@ use serde_json::json;
 
 use super::view::{self, line};
 use super::{
-    Cli, Command, ListKind, MilestoneCommand, NewTask, RepoCommand, StoryCommand, TaskCommand,
+    Cli, Command, LinkTarget, ListKind, MilestoneCommand, NewTask, RepoCommand, StoryCommand,
+    TaskCommand,
 };
-use crate::git;
+use crate::code_repos::{CodeRepos, git_error};
+use crate::git::{self, CodeRepo};
 use crate::model::{
-    Comment, Event, EventKind, Id, Milestone, SCHEMA_VERSION, Story, Task, TestDef,
+    Comment, Event, EventKind, Id, Link, LinkKind, Milestone, SCHEMA_VERSION, Story, Task, TestDef,
 };
 use crate::output::{CliError, ErrorCode, Output, warn};
 use crate::projection::Projection;
 use crate::store::{
     ContractError, PM_ENV_VAR, PmRepo, Snapshot, find_pm_root, resolve_contract, resolve_prefix,
 };
-use crate::workflow::{CommitGraph, CommitGraphError, Force, MoveError, MoveRequest, plan_move};
+use crate::workflow::{Force, MoveError, MoveRequest, plan_move};
 
 pub(super) fn run(cli: Cli) -> Result<Output, CliError> {
     let Cli {
@@ -36,6 +38,7 @@ pub(super) fn run(cli: Cli) -> Result<Output, CliError> {
         Command::Task(TaskCommand::Move {
             id, state, reason, ..
         }) => open()?.task_move(&id, &state, reason.as_deref()),
+        Command::Task(TaskCommand::Link { id, target }) => open()?.task_link(&id, target),
         Command::Task(TaskCommand::Comment { id, text }) => open()?.task_comment(&id, text),
         Command::List { what } => Ok(open()?.list(what)),
         Command::Show { id } => open()?.show(&id),
@@ -152,6 +155,7 @@ impl Context {
                 json!({ "path": path.to_string_lossy() }),
             )
         })?;
+        CodeRepo::open(&path).map_err(|error| git_error(alias, error))?;
         self.repo.set_local_path(alias, text)?;
         Ok(Output {
             data: json!({ "alias": alias, "path": text }),
@@ -264,7 +268,7 @@ impl Context {
             force: reason.map(|reason| Force { reason }),
         };
         let projection = Projection::new(&snapshot);
-        let transition = plan_move(&snapshot, &projection, &NoCommitGraph, request)?;
+        let transition = plan_move(&snapshot, &projection, &CodeRepos::new(&self.repo), request)?;
         let text = format!(
             "Moved task {task} from {} to {}\n",
             line(&transition.from),
@@ -273,12 +277,46 @@ impl Context {
         let event = Event::new(self.actor()?, EventKind::Transition(transition));
         self.repo.append_event(task, &event)?;
 
+        Ok(self.changed(task, &event, text))
+    }
+
+    /// Stores the commit that the reference points to now, because branches and
+    /// tags can move later (section 8.4).
+    fn task_link(&self, id: &str, target: LinkTarget) -> Result<Output, CliError> {
+        let snapshot = self.load();
+        let task = resolve(id, "task", snapshot.tasks.keys())?;
+        let (Some(record), Some((kind, value))) = (snapshot.tasks.get(&task), target.into_parts())
+        else {
+            return Err(not_found("task", id));
+        };
+        let alias = &record.task.repo;
+        let commit = CodeRepos::new(&self.repo)
+            .open(alias)?
+            .resolve(kind, &value)
+            .map_err(|error| git_error(alias, error))?;
+        let value = match kind {
+            LinkKind::Commit => commit.clone(),
+            LinkKind::Branch | LinkKind::Release => value,
+        };
+        let text = format!("Linked task {task} to commit {commit}\n");
+        let link = Link {
+            kind,
+            value,
+            commit,
+        };
+        let event = Event::new(self.actor()?, EventKind::Link(link));
+        self.repo.append_event(task, &event)?;
+        Ok(self.changed(task, &event, text))
+    }
+
+    /// The task after `event` has been stored.
+    fn changed(&self, task: Id, event: &Event, text: String) -> Output {
         let snapshot = self.repo.load();
         let entity = view::entity(&snapshot, &Projection::new(&snapshot), task);
-        Ok(Output {
+        Output {
             data: json!({ "task": entity, "event": event }),
             text,
-        })
+        }
     }
 
     fn task_comment(&self, id: &str, text: String) -> Result<Output, CliError> {
@@ -335,15 +373,4 @@ fn resolve<'a>(
 fn not_found(kind: &str, id: &str) -> CliError {
     let message = format!("{kind} {id} does not exist");
     CliError::new(ErrorCode::NotFound, message, json!({ "id": id }))
-}
-
-/// Stands in until code repositories are supported in phase 4.
-struct NoCommitGraph;
-
-impl CommitGraph for NoCommitGraph {
-    fn is_ancestor(&self, _: &str, _: &str, _: &str) -> Result<bool, CommitGraphError> {
-        Err(CommitGraphError(
-            "code repositories are not supported yet".to_owned(),
-        ))
-    }
 }

@@ -288,6 +288,13 @@ fn repositories() {
     // The path is relative to the current directory, not to the PM root.
     let sub = cli.root().join("sub");
     fs::create_dir_all(sub.join("core")).unwrap();
+    cli.fails(&["repo", "path", "core", "sub/core"], 6, "REPO_UNAVAILABLE");
+    let git = Command::new("git")
+        .args(["init", "-q", "core"])
+        .current_dir(&sub)
+        .status()
+        .unwrap();
+    assert!(git.success());
     let output = milepost(&sub)
         .args(["repo", "path", "core", "core", "--json"])
         .output()
