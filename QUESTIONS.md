@@ -1,12 +1,13 @@
 # Offene Fragen zur Spezifikation
 
-Stand: 24.12.2026, nach Phase 1 und 2. Jeder Punkt nennt die offene Stelle in
-`DESIGN.md` und die umgesetzte Lesart, die zugleich mein Vorschlag ist, sofern
-nichts anderes dabeisteht. `DESIGN.md` selbst ist unverändert.
+# Entschieden
 
-## A. Bitte zuerst entscheiden
+**Alle Punkte A bis D sind seit dem 24.12.2026 entschieden** und stehen im
+Entscheidungsprotokoll von `DESIGN.md` (17). A1, A5, A6 sowie B, C und D wurden
+wie vorgeschlagen übernommen, bei A2 bis A4 steht die Entscheidung dabei. Die
+Texte beschreiben den Stand davor.
 
-Diese Punkte ändern das Verhalten spürbar.
+## A. Verhalten
 
 **A1. Gehört die Auswertung von `tests_pass` zu Phase 2 oder 5?** (15)
 Phase 2 nennt "Guards (ohne Testausführung)", Phase 5 nennt ausdrücklich "Guard
@@ -22,6 +23,8 @@ wechseln, und das Event enthält keine `evidence`.
 *Umgesetzt:* wörtlich so.
 *Vorschlag:* Spezifikation ändern. Gibt es vom Zustand mindestens eines Kopfes
 eine Regel zum Ziel, gelten deren Guards. Sonst ist `--force` nötig.
+*Entschieden:* Vorschlag übernommen. Der vorläufige Kopf wird zuerst geprüft,
+dann die übrigen. `* -> cancelled` passt immer.
 
 **A3. Story mit offenen und abgebrochenen Tasks.** (9.5)
 Ein Task `todo`, einer abgebrochen: Nach dem Wortlaut greift "sonst → in
@@ -29,10 +32,13 @@ Arbeit", obwohl niemand daran arbeitet.
 *Umgesetzt:* wörtlich, also "in Arbeit".
 *Vorschlag:* Abgebrochene Tasks ignorieren, solange es andere gibt. Dann wäre
 die Story "offen".
+*Entschieden:* Vorschlag übernommen.
 
 **A4. Darf `--force` auch Übergänge erzwingen, die der Workflow nicht kennt?** (9.3)
 *Umgesetzt:* Nein. "Ignoriert Guards" heißt nur Guards. Der Übergang muss im
 Workflow stehen.
+*Entschieden:* wie umgesetzt. Ausnahme: Ist der aktuelle Zustand im Workflow nicht
+definiert, darf `--force` jeden definierten Zielzustand setzen.
 
 **A5. Unlesbare Event-Datei eines Tasks.** (7)
 Aus den übrigen Events ließe sich ein falscher Status ableiten.
@@ -126,7 +132,7 @@ prüfbar, wird das als Grund gemeldet.
 **C7. Aufbau der Crate.** (13) Bisher gibt es nur eine Bibliothek. `main.rs` kommt
 in Phase 3 dazu, die CLI nutzt dann dieselbe Bibliothek.
 
-## D. Vor den nächsten Phasen klären
+## D. Für die nächsten Phasen
 
 **D1. Woher kommen die Workflows nach `init`?** (5, 9.1, 18; Phase 3)
 `init` legt nur `milepost.json` und `.gitignore` an, Vorlagen sind nach dem MVP

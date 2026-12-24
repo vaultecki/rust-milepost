@@ -1,6 +1,6 @@
 # Milepost – Design-Notiz v3
 
-Stand: 28.11.2026 · Status: Spezifikation und Ausgangspunkt für die Implementierung
+Stand: 24.12.2026 · Status: Spezifikation und Ausgangspunkt für die Implementierung
 
 ## 1. Idee in einem Satz
 
@@ -60,7 +60,7 @@ tasks/<uuid>/events/<event-uuid>.json
 .milepost/logs/                   NICHT eingecheckt: Testausgaben
 ```
 
-`init` legt `milepost.json` und eine `.gitignore` an, die `.milepost/` und temporäre Schreibdateien (`*.tmp`) ausschließt.
+`init` legt `milepost.json`, die Standard-Workflows `code`, `test` und `doc` (siehe 9.1) und eine `.gitignore` an, die `.milepost/` und temporäre Schreibdateien (`*.tmp`) ausschließt.
 
 ## 6. Finden des PM-Repos
 
@@ -238,7 +238,7 @@ Ein Workflow pro Task-Typ unter `workflows/<typ>.json`.
   - Für die Anzeige gilt vorläufig der Kopf mit dem neuesten `(at, id)`.
   - Das Tool blockiert nichts. Das nächste `task move` übernimmt **alle aktuellen Köpfe** in `prev` und löst die Verzweigung damit auf. Eine automatische inhaltliche Konfliktlösung gibt es nicht.
 - Beispiel: Agent A schreibt `open -> in_progress`, Agent B schreibt `open -> cancelled`, beide mit `prev: []`. Nach dem Merge gibt es zwei Köpfe, `verify` meldet den Konflikt, und die nächste Transition entscheidet verbindlich.
-- Ein Auflösungs-Event (mehrere `prev`) wird gegen den Workflow nur auf einen gültigen Zielzustand geprüft. `verify` kennt diese Sonderregel.
+- Für ein **Auflösungs-Event** (mehrere `prev`) gelten die Guards der Regel, die vom Zustand des vorläufigen Kopfes zum Ziel führt, einschließlich `evidence`. Gibt es dort keine Regel, werden die übrigen Köpfe der Reihe nach geprüft (vom neuesten zum ältesten nach `(at, id)`), und die erste gefundene Regel gilt. Führt von keinem Kopf eine Regel zum Ziel, ist `--force` nötig. Eine Regel `* -> cancelled` passt immer, auch wenn ein Kopf bereits `cancelled` ist. `verify` kennt diese Sonderregel.
 - Verweise in `prev` auf nicht existierende Events sowie Zyklen in der Kette meldet `verify` als Fehler.
 
 ### 9.3 Eingebaute Guards (feste Liste im MVP)
@@ -252,7 +252,9 @@ Der **aktuelle Commit** eines Tasks ist der `commit` des jüngsten `link`-Events
 | `tests_pass` | Siehe 9.4 |
 | `has_release` | Es gibt ein `link`-Event mit `kind: release`, dessen `commit` den **aktuellen Commit enthält** (`git merge-base --is-ancestor <aktuell> <release.commit>` im Ziel-Repo) |
 
-**Override:** `task move <id> <zustand> --force --reason "..."` ignoriert Guards, das Event bekommt `forced: true`.
+**Override:** `task move <id> <zustand> --force --reason "..."` ignoriert Guards, das Event bekommt `forced: true`. Der Übergang selbst muss im Workflow vorgesehen sein. Zwei Ausnahmen, in denen `--force` jeden definierten Zielzustand setzen darf:
+- Der aktuelle Zustand ist im Workflow nicht (mehr) definiert.
+- Es wird eine Verzweigung aufgelöst (siehe 9.2).
 
 ### 9.4 Regel für `tests_pass`
 
@@ -272,10 +274,11 @@ Daraus folgt:
 
 - **Story:**
   - keine Tasks → offen
-  - alle Tasks `todo` → offen
   - alle Tasks abgebrochen → **abgebrochen**
-  - alle Tasks in einem Endzustand und mindestens einer erfolgreich → fertig
-  - sonst → in Arbeit
+  - Sonst zählen abgebrochene Tasks nicht mit. Für die übrigen gilt:
+    - alle `todo` → offen
+    - alle erfolgreich beendet → fertig
+    - sonst → in Arbeit
 - **Meilenstein:** gleiche Logik über seine Stories (abgebrochene Stories zählen wie abgebrochene Tasks).
 
 ## 10. Testausführung
@@ -410,7 +413,7 @@ Jede Phase muss vollständig getestet sein, bevor die nächste beginnt.
 
 1. **Fundament:** Rust-Projekt, Modelle und JSON-Schemas, atomare Dateiablage (inkl. Event-Veröffentlichung per `hard_link`), UUIDv7 und ID-Präfixe, Schema-Validierung, PM-Repo-Suche.
 2. **Workflow-Engine und Projection:** Zustandsmaschine, Übergänge, Guards (ohne Testausführung), Event-Kette mit `prev`, Verzweigungserkennung, Projektionen für Task, Story, Meilenstein.
-3. **CLI:** `init`, `repo`, `milestone`, `story`, `task new/move/comment`, `list`, `show`, `version`, JSON-Hülle, Fehlercodes, Exit-Codes.
+3. **CLI:** `init` (inkl. Standard-Workflows `code`, `test`, `doc`), `repo`, `milestone`, `story`, `task new/move/comment`, `list`, `show`, `version`, JSON-Hülle, Fehlercodes, Exit-Codes.
 4. **Git-Integration:** Repo-Auflösung über lokale Config, `task link` mit Auflösung zu Commit-Hashes, Vorfahre-Prüfung.
 5. **Test-Runner:** Snapshot und Hashes, Worktrees, Contracts-Bereitstellung, Timeouts, `test_run`-Events, Guard `tests_pass` nach 9.4, `evidence`.
 6. **`verify` und Stabilisierung:** vollständige Prüfungen inklusive historischem Replay, Edge Cases, Ende-zu-Ende-Tests, Dokumentation.
@@ -447,7 +450,7 @@ Jede Phase muss vollständig getestet sein, bevor die nächste beginnt.
 | Hashes | RFC 8785 für Testdefinitionen, rohe Bytes für Contracts, berechnet zu Beginn des Laufs |
 | Contracts | Im PM-Repo unter `contracts/`, mit Pfadstruktur außerhalb des Worktrees bereitgestellt, keine `..`, keine Symlinks |
 | Links | Immer mit aufgelöstem Commit-Hash, Release muss aktuellen Commit enthalten |
-| Story-Status | Alle abgebrochen = abgebrochen, leer = offen |
+| Story-Status | Alle abgebrochen = abgebrochen, leer = offen, sonst zählen abgebrochene Tasks nicht mit |
 | Task-Bearbeitung | Von Hand in `task.json`, Git ist der Audit-Trail |
 | Unbekannte Felder / Schema | Felder ignorieren, höhere Schema-Version ablehnen |
 | Fehlende Config | Kein Fehler, Standardwerte |
@@ -456,11 +459,38 @@ Jede Phase muss vollständig getestet sein, bevor die nächste beginnt.
 | Sicherheit | Testbefehle sind vertrauenswürdiger Code, Worktree ist keine Sandbox |
 | Plattformen | Linux und macOS zuerst |
 
+**Ergänzt am 24.12.2026.** Die Kürzel verweisen auf die ausführlichen Punkte in `QUESTIONS.md`.
+
+| Punkt | Thema | Entscheidung |
+|---|---|---|
+| A1 | `tests_pass` | Auswertung und Teststatus erst in Phase 5, bis dahin ist der Guard für Tasks mit Tests gesperrt |
+| A2 | Auflösung von Verzweigungen | Guards gelten auch hier, ohne passende Regel ist `--force` nötig (9.2) |
+| A3 | Story-Status | Abgebrochene Tasks zählen nicht, solange es andere gibt (9.5) |
+| A4 | `--force` | Ignoriert nur Guards. Jeden definierten Zielzustand erlaubt es nur bei undefiniertem aktuellem Zustand und bei Auflösungen (9.3) |
+| A5 | Unlesbare Events | Status des Tasks unbekannt, `move` abgelehnt, Meldung nennt den Pfad der Datei |
+| A6 | Sprache | Code, Kommentare, Meldungen und JSON-Ausgabe auf Englisch |
+| B1 | PM-Repo-Suche | `--pm` und `MILEPOST_PM` nennen das Wurzelverzeichnis, kein Rückfall auf den nächsten Schritt |
+| B2, B3 | Optionale Felder, fehlende Dateien | Listen und Beschreibungen sind beim Lesen optional, fehlendes `repos.json` und fehlende Verzeichnisse gelten als leer |
+| B4 | IDs | Nur kanonische UUIDv7, Präfixe ohne Mindestlänge. Suche je Typ, `show` über Tasks, Stories und Meilensteine |
+| B5, B6 | Namen und Pfade | Workflow-Typen nur aus `A-Z a-z 0-9 . _ -`, kein Symlink in irgendeinem Teil eines Contract-Pfads |
+| B7 | Unbekannte Werte | Unbekannte Event-Typen und `kind`-Werte sind ungültig |
+| B8 | `test_run` | `duration` in ganzen Sekunden, `exit_code` außer bei `error` optional |
+| B9, B10, B11 | Dateien | Doppelte Schlüssel bekannter Felder ungültig, versteckte und fremde Dateien ignoriert, Verzeichnis-`fsync` auch nach `rename` |
+| C1 | Platzhalter `*` | Gilt für alle Zustände außer dem Ziel selbst (Ausnahme: Auflösung), konkrete Regeln haben Vorrang |
+| C2 | Initialzustand mit `final` | Kategorie `todo`, `deps_done` prüft nur `final` |
+| C3 | Kette ohne Kopf | Das neueste Transition-Event vertritt den Kopf |
+| C4, C5 | Unklare Tasks | `deps_done` nutzt den vorläufigen Status, Tasks ohne Kategorie halten die Story auf "in Arbeit" |
+| C6 | `has_release` | Ein passendes Release genügt |
+| C7 | Aufbau | Eine Bibliothek, die CLI ist eine dünne Schicht darüber |
+| D1 | Standard-Workflows | `init` legt `code`, `test` und `doc` an (5, 9.1) |
+| D2 | Bestehende Dateien ändern | Direkt im JSON-Dokument, unbekannte Felder bleiben erhalten |
+| D3 | `contracts_hash` | Vor Pfad und Inhalt steht jeweils die Länge als 8 Byte (Big Endian), doppelte Pfade zählen einmal |
+| D4 | `task test` ohne Commit | Fehler, es wird kein Event geschrieben |
+
 ## 18. Offene Punkte (bewusst nach dem MVP)
 
 - Namensprüfung (crates.io, GitHub, Marke) und Binary-Kürzel.
 - Format von Story und Meilenstein, Kommentare dort, optionales Fälligkeitsdatum.
-- Standard-Workflows (`code`, `test`, `doc`) als Vorlagen bei `init` mitliefern.
 - Optionales `setup`-Feld pro Test oder Repo für Abhängigkeitsinstallation im frischen Worktree.
 - Cache-Klon als Fallback, wenn kein lokaler Pfad gesetzt ist.
 - Automatische Zuordnung über Commit-Trailer (`Task: <id>`) und `sync`.
